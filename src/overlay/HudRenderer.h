@@ -144,9 +144,9 @@ struct MinimapLayout {
     int readerHz = 60;               // reader publish rate, applied when the reader starts
     bool diagFps = false;            // fps / counts line at the bottom-left
     bool diagReader = false;         // reader state, last log line and errors at the bottom-left
-    bool salvageConfirm = false;     // the anvil button needs a second click before a run starts
+    bool salvageConfirm = true;      // the anvil button needs a second click before a run starts
     bool salvagePreview = true;      // red marks on items a run would destroy
-    bool safeOnlyAtAnvil = true;     // safe area + its editor are shown only while the salvage tab is open
+    bool safeOnlyAtAnvil = true;     // safe area + its editor are shown only at the salvage tab and Kanai's Cube
     uint32_t salvagePreviewRgb = 0xFF3232;
 
     // global hotkeys (virtual-key codes, 0 = unbound); ids 1.. in main.cpp
@@ -311,8 +311,8 @@ public:
     const CubeRules& cubeRules() const { return layout_.cubeRules; }
 
 private:
-    // Panel framework: returns true when the panel should draw its body.
-    // `defaultSize` > 0 makes the panel user-resizable (size remembered).
+    friend struct HudTest;  // src/tests/test_overlay.cpp
+
     // The state of one panel, wherever it lives: built-in panels keep it in layout_ and the arrays
     // below, plugin panels in layout_.pluginPanels and their PluginPanel.
     struct PanelView {

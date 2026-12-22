@@ -5,6 +5,7 @@
 #include <print>
 #include <vector>
 
+#include "Check.h"
 #include "AcdTable.h"
 #include "Armory.h"
 #include "Cube.h"
@@ -22,6 +23,8 @@
 #include "SharedRing.h"
 #include "Snapshot.h"
 #include "BasesCache.h"
+#include "InventoryPace.h"
+#include "ItemReader.h"
 #include "ItemSearch.h"
 #include "ItemTags.h"
 #include "Paths.h"
@@ -39,15 +42,6 @@
 #include "SnoTable.h"
 
 using namespace d3hud;
-
-static int g_failures = 0;
-#define CHECK(cond)                                                              \
-    do {                                                                         \
-        if (!(cond)) {                                                           \
-            std::print(stderr, "FAIL {}:{}  {}\n", __FILE__, __LINE__, #cond);      \
-            g_failures++;                                                        \
-        }                                                                        \
-    } while (0)
 
 static void TestSceneDeterminism() {
     SceneGen a(7), b(7);
@@ -407,9 +401,12 @@ static void TestSalvageRules() {
     it.identified = false, it.ancient = true;
     strcpy_s(it.name, "Fellshard Coy");  // ancient of something NOT worn
     CHECK(IsSalvageCandidate(it, safe, rules, worn, n));
-    it.primal = true;
-    CHECK(IsSalvageCandidate(it, safe, rules, worn, n));  // even a primal, if unworn
-    it.primal = false, it.ancient = false;
+    it.primal = true, it.ancient = false;
+    CHECK(!IsSalvageCandidate(it, safe, rules, worn, n));  // but a primal stays, worn or not, unless the user says so
+    rules.keepPrimal = false;
+    CHECK(IsSalvageCandidate(it, safe, rules, worn, n));
+    rules.keepPrimal = true;
+    it.primal = false;
     it.identified = true;
     strcpy_s(it.name, "Pox Faux");  // non-ancient dupe of worn gear goes
     CHECK(IsSalvageCandidate(it, safe, rules, worn, n));
@@ -981,43 +978,73 @@ static void TestPlayerStats() {
 }
 
 static void TestCubeCraft() {
-    const CubeRules rules;
+    CubeRules rules;
+    SafeArea safe;
+    SalvageRules salvage;
+    const CubeKeep keep{rules, safe, salvage};  // refers to the three above
     const std::unordered_set<uint64_t> none;
     ItemSnapshot rare;
     rare.id = 7;
     rare.rarity = ItemRarity::Rare;
     rare.location = kItemLocationBackpack;
-    CHECK(IsUpgradeRareCandidate(rare, rules, none));
+    rare.gridX = 4;
+    rare.gridY = 2;
+    rare.height = 2;
+    strcpy_s(rare.typeName, "Boots");
+    strcpy_s(rare.name, "Ghost Tread");
+    CHECK(IsUpgradeRareCandidate(rare, keep, none));
     ItemSnapshot it = rare;
     it.rarity = ItemRarity::Legendary;  // only rares are upgraded
-    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
     it = rare;
     it.location = kItemLocationStash;   // only what is in the backpack can be right-clicked into the cube
-    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
     it = rare;
     it.identified = false;
-    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
     it = rare;
     it.stack = 5;
-    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
     it = rare;
     it.bonus = 1;
-    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
     it = rare;
-    it.verdict = SalvageVerdict::Keep;  // the user's own keep rules win
-    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    it.verdict = SalvageVerdict::Keep;
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
+    // what the user keeps from the anvil is kept from the cube as well: the safe area, item types, names
+    safe.Toggle(4, 3);  // the lower half of the boots
+    CHECK(!IsUpgradeRareCandidate(rare, keep, none));
+    safe.Toggle(4, 3);
+    CHECK(IsUpgradeRareCandidate(rare, keep, none));
+    salvage.neverFamilies = 1u << GearFamily("Boots");
+    CHECK(!IsUpgradeRareCandidate(rare, keep, none));
+    salvage.neverFamilies = 1u << GearFamily("Ring");
+    CHECK(IsUpgradeRareCandidate(rare, keep, none));
+    salvage.neverNames = "puzzle ring; ghost";
+    CHECK(!IsUpgradeRareCandidate(rare, keep, none));
+    salvage.neverNames.clear();
+    // but not the salvage rarities: "do not salvage rares" is how one saves them for the cube
+    salvage.rarityMask = 0;
+    CHECK(IsUpgradeRareCandidate(rare, keep, none));
+    salvage = SalvageRules{};
+    // yellow things that are no gear (a crafting plan), or of a type we do not know
+    it = rare;
+    strcpy_s(it.typeName, "CraftingPlan_Smith");
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
+    it.typeName[0] = '\0';
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
     it = rare;
     it.armory = 1;
-    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    CHECK(!IsUpgradeRareCandidate(it, keep, none));
     CubeRules loose = rules;
     loose.protectArmory = false;
-    CHECK(IsUpgradeRareCandidate(it, loose, none));
+    CHECK(IsUpgradeRareCandidate(it, {loose, safe, salvage}, none));
     const std::unordered_set<uint64_t> refused = {7};  // the game gave it back once: never again
-    CHECK(!IsUpgradeRareCandidate(rare, rules, refused));
+    CHECK(!IsUpgradeRareCandidate(rare, keep, refused));
     ItemSnapshot items[3] = {rare, it, rare};
     items[2].id = 9;
-    CHECK(CountUpgradeCandidates(items, 3, rules, none) == 2);
-    CHECK(CountUpgradeCandidates(items, 3, rules, refused) == 1);
+    CHECK(CountUpgradeCandidates(items, 3, keep, none) == 2);
+    CHECK(CountUpgradeCandidates(items, 3, keep, refused) == 1);
 
     WalletSnapshot w;
     CHECK(UpgradeRareAffordable(w) == 0);  // wallet not read: never guess
@@ -1065,6 +1092,22 @@ static void TestCube() {
     w[kCubeListEntries] = 3;
     w[0] = kCubeEmpty;  // the list is filled from slot 0
     CHECK(!LooksLikeCubeList(w.data(), legendary));
+    // a long list with a legendary our table does not know yet is still the list; one in ten, not more
+    std::unordered_set<uint32_t> many;
+    std::vector<uint32_t> longList(kCubeListDwords, kCubeEmpty);
+    for (uint32_t i = 0; i < 20; ++i) {
+        many.insert(1000 + i);
+        longList[i] = 1000 + i;
+    }
+    longList[kCubeListEntries] = 20;
+    CHECK(LooksLikeCubeList(longList.data(), many));
+    longList[7] = longList[19] = 0x22222222;
+    CHECK(LooksLikeCubeList(longList.data(), many));
+    longList[12] = 0x33333333;
+    CHECK(!LooksLikeCubeList(longList.data(), many));
+    longList[7] = longList[12] = longList[19] = 1001;
+    longList[0] = 0x22222222;  // the search starts at a legendary it knows
+    CHECK(!LooksLikeCubeList(longList.data(), many));
     std::vector<uint32_t> none(kCubeListDwords, kCubeEmpty);
     none[kCubeListEntries] = 0;
     CHECK(!LooksLikeCubeList(none.data(), legendary));  // nothing extracted: indistinguishable from any empty run
@@ -1275,6 +1318,57 @@ static void TestLuaSandbox() {
     (void)WritePlugin(root, "nomain", "");
     fs::remove(root / L"nomain" / L"main.lua");
     CHECK(LuaPlugin::Load(root / L"nomain", host, err) == nullptr && err.find("main.lua") != std::string::npos);
+
+    // main.lua fails after it has registered one of everything: the plugin is gone, so the host must not have been told
+    // (its pointers would lead into freed memory with the next frame)
+    fake::g.Reset();
+    const std::string registersAll = "d3hud.on('frame', function() d3hud.log('frame') end)\n"
+                                     "d3hud.page{ id = 'a', title = 'Page', draw = function(ui) ui.text('page') end }\n"
+                                     "d3hud.panel{ id = 'b', title = 'Panel', draw = function(ui) ui.text('panel') end }\n"
+                                     "d3hud.box{ id = 'c', title = 'Box', draw = function() return 1, 1 end }\n";
+    CHECK(load("halfway", registersAll + "error('gave up')") == nullptr && err.find("gave up") != std::string::npos);
+    CHECK(fake::g.subs.empty() && fake::g.pages.empty() && fake::g.panels.empty() && fake::g.boxes.empty());
+    fake::Fire(D3H_EVENT_FRAME);
+    CHECK(fake::g.logs.empty() || fake::g.logs.back().find("gave up") != std::string::npos);  // no handler ran
+    // the same plugin without the error: all of it is registered, under the plugin's name and in order, and the texts are
+    // right although Lua has collected its own copies of them by then
+    fake::g.Reset();
+    const auto whole = load("whole", registersAll +
+                            "for i = 1, 3 do d3hud.page{ id = 'p' .. i, title = 'Title ' .. i, group = 'Group ' .. i, order = i, draw = function(ui) end } end\n"
+                            "for i = 1, 100000 do local garbage = 'x' .. i end\n"
+                            "d3hud.on('hotkey', function() d3hud.on('world_change', function() d3hud.log('late') end) end)");
+    CHECK(whole != nullptr && whole->errorCount() == 0);
+    CHECK(fake::g.subs.size() == 2 && fake::g.panels.size() == 1 && fake::g.boxes.size() == 1 && fake::g.pages.size() == 4);
+    if (fake::g.pages.size() == 4) {
+        CHECK(fake::g.pages[0].title == "Page" && fake::g.pages[0].group == "Plugins");
+        CHECK(fake::g.pages[3].id == "p3" && fake::g.pages[3].title == "Title 3" && fake::g.pages[3].group == "Group 3");
+    }
+    fake::Fire(D3H_EVENT_FRAME);
+    CHECK(fake::g.logs.size() == 1 && fake::g.logs[0] == "frame");
+    fake::Fire(D3H_EVENT_HOTKEY);        // registering later, from a handler, takes effect at once
+    fake::Fire(D3H_EVENT_WORLD_CHANGE);
+    CHECK(fake::g.subs.size() == 3 && fake::g.logs.size() == 2 && fake::g.logs[1] == "late");
+
+    // a plugin that fills its memory to the last byte and keeps it: its calls fail and it is switched off. Building the
+    // table for the next event once failed outside of any protected call, which ended the whole program.
+    fake::g.Reset();
+    auto hog = load("hog", "local head\n"
+                           "d3hud.on('frame', function()\n"
+                           "  pcall(function() while true do head = { head, string.rep('x', 4000) } end end)\n"
+                           "  while true do head = { head } end\n"
+                           "end)");
+    CHECK(hog != nullptr);
+    for (int i = 0; i < LuaPlugin::kMaxErrors + 2; ++i) fake::Fire(D3H_EVENT_FRAME, -1, 1, "text");
+    CHECK(hog->disabled() && hog->errorCount() == LuaPlugin::kMaxErrors && hog->lastError().find("memory") != std::string::npos);
+    CHECK(load("bigmanifest", "", "local t while true do t = { t } end") == nullptr && err.find("memory") != std::string::npos);
+    // an error need not be a text
+    fake::g.Reset();
+    auto odd = load("odd", "d3hud.on('frame', function() error(42) end) d3hud.on('hotkey', function() error({}) end)");
+    CHECK(odd != nullptr);
+    fake::Fire(D3H_EVENT_FRAME);
+    CHECK(odd->errorCount() == 1 && odd->lastError() == "42");
+    fake::Fire(D3H_EVENT_HOTKEY);
+    CHECK(odd->errorCount() == 2 && odd->lastError() == "(error object)");
 
     // errors are counted, logged with the plugin's name, and switch the plugin off after kMaxErrors
     fake::g.Reset();
@@ -1836,6 +1930,32 @@ end)
     CHECK(fake::g.rects.size() == 2 + 2 * 2);
     CHECK(fake::g.drawn.size() == 3 && fake::g.drawn[0] == "Molten" && fake::g.drawn[1] == "AAAA" && fake::g.drawn[2] == "BBBB");
     CHECK(fake::g.logs.size() == 1 && fake::g.logs[0] == "71.0 19.0");  // 34 + 3 + 34 wide, 13 + 6 tall
+
+    // tag_rows leaves nothing out: what does not fit goes on below, and a tag that is too wide has a row of its own
+    fake::g.Reset();
+    auto rows = load("tagrows", R"lua(
+local draw = d3hud.require("draw")
+local function tag(text) return { text = text, color = 0xFF0000 } end
+d3hud.on("frame", function()
+    d3hud.log(table.concat({ draw.tag_rows(100, 50, { tag("AAAA"), tag("BBBB"), tag("CCCC") }, 1, 80) }, " "))
+    d3hud.log(table.concat({ draw.tag_rows(100, 50, { tag("DD"), tag("a very long one"), tag("EE") }, 1, 80, { anchor = "center" }) }, " "))
+    d3hud.log(table.concat({ draw.tag_rows(100, 50, {}, 1, 80) }, " "))
+    d3hud.log(table.concat({ draw.tags(100, 50, {}, 1, 80) }, " "))
+end)
+)lua");
+    CHECK(rows != nullptr);
+    fake::Fire(D3H_EVENT_FRAME);
+    CHECK(rows != nullptr && rows->errorCount() == 0);
+    CHECK((fake::g.drawn == std::vector<std::string>{"AAAA", "BBBB", "CCCC", "DD", "a very long one", "EE"}));
+    CHECK(fake::g.logs.size() == 4 && fake::g.logs[0] == "71.0 41.0");  // two rows: 19 + 3 + 19
+    CHECK(fake::g.logs.size() == 4 && fake::g.logs[1] == "111.0 63.0" && fake::g.logs[2] == "0 0" && fake::g.logs[3] == "0 0");
+    if (fake::g.rects.size() == 12) {  // two per tag: fill and border
+        CHECK(fake::g.rects[0].x0 == 100.f && fake::g.rects[2].x0 == 137.f && fake::g.rects[2].y0 == 50.f);
+        CHECK(fake::g.rects[4].x0 == 100.f && fake::g.rects[4].y0 == 72.f);
+        CHECK(fake::g.rects[8].x0 == 100.f - 111.f / 2 && fake::g.rects[8].x1 == 100.f + 111.f / 2);  // centred
+    } else {
+        CHECK(false);
+    }
     fs::remove_all(root, ec);
 }
 
@@ -2640,6 +2760,17 @@ static void TestIllusionMarker() {
     es.push_back({865, kPowerIllusionistCast, 1});
     CHECK(HasIllusionMarker(es));
     CHECK(!HasIllusionMarker({}) && !HasIllusionMarker({{866, kPowerIllusionistCast, 1}}));
+    // on the maps a copy is one monster among many; the flag means something else on things that are no monsters
+    ActorSnapshot a;
+    for (const ActorKind kind : {ActorKind::Champion, ActorKind::Rare, ActorKind::Minion, ActorKind::Boss}) {
+        a.kind = kind;
+        a.itemFlags = 0;
+        CHECK(MapKind(a) == kind);
+        a.itemFlags = kActorFlagIllusion;
+        CHECK(MapKind(a) == ActorKind::Trash);
+    }
+    a.kind = ActorKind::GroundItem;
+    CHECK(MapKind(a) == ActorKind::GroundItem);
     static_assert(kActorFlagIllusion == D3H_FLAG_ILLUSION && (kActorFlagIllusion & (kActorFlagUsed | kItemFlagBonus)) == 0);
 }
 
@@ -2769,6 +2900,54 @@ static void TestHealthBars() {
     fake::g.checkboxes = fake::g.swatches = 0;
     fake::DrawPages();
     CHECK(fake::g.checkboxes == 30 && fake::g.swatches == 30);
+
+    // every ticked affix of a monster is shown, over the monster and in the list, however many there are and at any text
+    // size: the one missing at the end of the row used to be the one that killed
+    fake::g.press = "all";
+    fake::DrawPages();
+    fake::g.press.clear();
+    fake::g.actors = {fake::Actor(D3H_ACTOR_RARE, 200.f, 0.5f, "Rare", (1u << kMonsterAffixCount) - 1), fake::Actor(D3H_ACTOR_RARE, 900.f, 0.5f, "Other")};
+    (void)fake::g.settings.SetNumber("healthbars.percent", 0);
+    (void)fake::g.settings.SetNumber("healthbars.list_percent", 0);
+    (void)fake::g.settings.SetNumber("healthbars.list_names", 0);
+    for (const double size : {0.5, 1.0, 3.0}) {
+        CHECK(fake::g.settings.SetNumber("healthbars.affix_scale", size) || size == 1.0);
+        for (const bool list : {false, true}) {
+            (void)fake::g.settings.SetNumber("healthbars.over", list ? 0 : 1);
+            (void)fake::g.settings.SetNumber("healthbars.list", list ? 1 : 0);
+            fake::g.drawn.clear();
+            fake::g.rects.clear();
+            fake::Fire(D3H_EVENT_FRAME);
+            fake::DrawBoxes();
+            CHECK(fake::g.drawn.size() == static_cast<size_t>(kMonsterAffixCount));
+            if (!list) continue;
+            // the bar of the next monster is below the last row, and the box is as large as what is in it
+            const size_t rects = 3 + 2 * static_cast<size_t>(kMonsterAffixCount) + 3;
+            CHECK(fake::g.rects.size() == rects);
+            if (fake::g.rects.size() != rects) continue;
+            const d3h_rect lastTag = fake::g.rects[rects - 4], otherBar = fake::g.rects[rects - 2];
+            CHECK(otherBar.y0 > lastTag.y1);
+            const float left = fake::g.boxes[0].desc.default_x * 1920.f, top = fake::g.boxes[0].desc.default_y * 1080.f;
+            CHECK(std::fabs(top + fake::g.boxes[0].size.y - otherBar.y1) < 0.01f);
+            for (size_t i = 3; i < rects - 3; ++i) CHECK(fake::g.rects[i].x1 <= left + fake::g.boxes[0].size.x + 0.01f);
+        }
+    }
+
+    // copies of a monster (an Illusionist's illusions) have no bar, unless the user wants them
+    fake::g.actors = {fake::Actor(D3H_ACTOR_RARE, 200.f, 0.5f, "Real"), fake::Actor(D3H_ACTOR_RARE, 300.f, 0.5f, "Copy")};
+    fake::g.actors[1].flags = D3H_FLAG_ILLUSION;
+    (void)fake::g.settings.SetNumber("healthbars.over", 1);
+    (void)fake::g.settings.SetNumber("healthbars.list", 1);
+    fake::g.rects.clear();
+    fake::Fire(D3H_EVENT_FRAME);
+    fake::DrawBoxes();
+    CHECK(fake::g.rects.size() == 2 * 3);  // one bar over the monster, one in the list
+    CHECK(fake::g.settings.SetNumber("healthbars.copies", 1));
+    fake::g.rects.clear();
+    fake::Fire(D3H_EVENT_FRAME);
+    fake::DrawBoxes();
+    CHECK(fake::g.rects.size() == 4 * 3);
+    CHECK(!p->disabled() && p->errorCount() == 0);
 }
 
 static void TestPaths() {
@@ -3089,6 +3268,147 @@ static void TestSnoTable() {
     remove(path);
 }
 
+// Attribute groups as the game lays them out, in this process's own memory: a block of groups, each with its id at +0, the
+// bucket mask at +0x18, the buckets at +0x34 and chains of { u64 next, u32 key, u32 value }.
+struct FakeAttribBlock {
+    std::vector<uint8_t> mem = std::vector<uint8_t>(static_cast<size_t>(kAttribGroupStride) * 4);
+    std::vector<std::unique_ptr<uint8_t[]>> entries;
+    [[nodiscard]] uint64_t base() const { return reinterpret_cast<uint64_t>(mem.data()); }
+    uint8_t* Group(uint32_t id) { return mem.data() + static_cast<size_t>(id & 0xFFFF) * kAttribGroupStride; }
+    void Header(uint32_t id) {
+        const uint32_t mask = 31;
+        memcpy(Group(id), &id, 4);
+        memcpy(Group(id) + 0x18, &mask, 4);
+    }
+    // the attribute, at the head of its bucket (or of `bucket`, to put it where it does not belong)
+    void Set(uint32_t id, uint32_t index, uint32_t value, int bucket = -1) {
+        Header(id);
+        const uint32_t key = AttribKey(index);
+        uint8_t* slot = Group(id) + kAttribBucketsOffset + 8ull * (bucket >= 0 ? static_cast<uint32_t>(bucket) : AttribBucket(key, 31));
+        auto e = std::make_unique<uint8_t[]>(16);
+        memcpy(e.get(), slot, 8);
+        memcpy(e.get() + 8, &key, 4);
+        memcpy(e.get() + 12, &value, 4);
+        const uint64_t at = reinterpret_cast<uint64_t>(e.get());
+        memcpy(slot, &at, 8);
+        entries.push_back(std::move(e));
+    }
+};
+
+// An item in a block the game has freed (header still there, attributes gone) is unknown, not "common, neither ancient
+// nor primal": as such a primal went into the anvil in spite of "keep every primal".
+static void TestItemReader() {
+    const std::optional<Process> proc = Process::OpenByPid(GetCurrentProcessId());
+    CHECK(proc.has_value());
+    if (!proc) return;
+    ItemNameTable names;
+    const char* path = "test_items_reader.tsv";
+    {
+        File f = OpenFile(path, L"wb");
+        CHECK(f != nullptr);
+        if (f == nullptr) return;
+        fputs("gbid\tsno\ttype\tcode\tname\tset_gbid\twidth\theight\n"
+              "11\t1\tRing\tUnique_Ring_017_p4\tOculus Ring\t4294967295\t1\t1\n"
+              "12\t2\tGenericHelm\tHelm_003\tCoif\t4294967295\t1\t2\n"
+              "13\t3\tGem\tx1_Emerald_07\tImperial Emerald\t4294967295\t1\t1\n", f);
+    }
+    CHECK(names.Load(path));
+    remove(path);
+    const SnoInfo info{"sno_name", "Item"};
+    enum : uint32_t { kRing = 11, kHelm = 12, kEmerald = 13 };  // item ids of the table above
+    constexpr uint32_t kSomeAttr = 380;                          // durability: says nothing about the quality
+    auto record = [](uint32_t gbid, uint32_t group, int location) {
+        AcdItemRecord r;
+        r.acd = 100;
+        r.sno = 5;
+        r.gbid = gbid;
+        r.attribGroup = group;
+        r.location = location;
+        return r;
+    };
+    AttribTable table;
+    auto describe = [&](const AcdItemRecord& r, ItemSnapshot* it) {
+        *it = ItemSnapshot{};
+        const bool known = DescribeItem(*proc, table, names, info, r, it);
+        it->location = static_cast<uint8_t>(r.location);
+        return known;
+    };
+    SalvageRules keep;
+    keep.keepAncient = keep.keepPrimal = true;
+    ItemSnapshot it;
+
+    // everything there: an unidentified primal ring, kept by the rules
+    FakeAttribBlock good, freed;
+    good.Set(1, kAttrItemQualityLevel, 9);
+    good.Set(1, kAttrAncientRank, 2);
+    good.Set(1, kAttrUnidentified, 1);
+    table.SetBases({good.base()});
+    CHECK(describe(record(kRing, 1, kItemLocationBackpack), &it));
+    CHECK(it.rarity == ItemRarity::Legendary && it.primal && !it.ancient && !it.identified);
+    CHECK(!strcmp(it.name, "Oculus Ring") && !strcmp(it.typeName, "Ring") && it.height == 1);
+    CHECK(!IsSalvageCandidate(it, SafeArea{}, keep, &it, 1));
+
+    // the block we know was freed: unknown, never a candidate, and "salvage all" is off as long as one such item is there
+    freed.Header(1);
+    freed.Header(2);
+    table.SetBases({freed.base()});
+    CHECK(!table.HasEntries(*proc, 1) && !table.HasEntries(*proc, 3));
+    CHECK(!describe(record(kRing, 1, kItemLocationBackpack), &it));
+    CHECK(it.rarity == ItemRarity::Unknown && !IsSalvageCandidate(it, SafeArea{}, SalvageRules{}, &it, 1));
+    CHECK(!describe(record(kHelm, 2, kItemLocationBackpack), &it) && it.rarity == ItemRarity::Unknown);  // not only legendaries
+    ItemSnapshot two[2] = {it, it};
+    two[1].rarity = ItemRarity::Rare;
+    CHECK(!CanSalvageAllOfQuality(ItemRarity::Rare, two, 2, SafeArea{}, SalvageRules{}));
+    // the block the item moved to is known as well: the freed one does not hide it
+    table.SetBases({freed.base(), good.base()});
+    CHECK(describe(record(kRing, 1, kItemLocationBackpack), &it) && it.primal);
+
+    // the freed group's buckets lead to memory that is used for something else by now
+    FakeAttribBlock reused;
+    const uint32_t home = AttribBucket(AttribKey(kSomeAttr), 31);
+    reused.Set(2, kSomeAttr, 1, static_cast<int>((home + 1) & 31));
+    table.SetBases({reused.base()});
+    CHECK(!table.HasEntries(*proc, 2) && !describe(record(kHelm, 2, kItemLocationBackpack), &it));
+
+    // a grey item may do without a quality, and a stack of gems does: those are common, not unknown
+    FakeAttribBlock plain;
+    plain.Set(2, kSomeAttr, 1);
+    plain.Set(3, kAttrItemStackQuantityLo, 104);
+    plain.Set(1, kSomeAttr, 1);
+    table.SetBases({plain.base()});
+    CHECK(table.HasEntries(*proc, 2));
+    CHECK(describe(record(kHelm, 2, kItemLocationBackpack), &it) && it.rarity == ItemRarity::Common && it.identified);
+    CHECK(describe(record(kEmerald, 3, kItemLocationBackpack), &it) && it.rarity == ItemRarity::Common && it.stack == 104);
+    // but worn gear and legendaries always have one: something was not read
+    CHECK(!describe(record(kHelm, 2, 1), &it) && it.rarity == ItemRarity::Unknown);
+    CHECK(!describe(record(kRing, 1, kItemLocationBackpack), &it) && it.rarity == ItemRarity::Unknown);
+}
+
+// The reader's loop: decide about the refresh first, then read what the game shows into a snapshot that starts empty.
+static void TestInventoryPace() {
+    InventoryPace pace;
+    int refreshes = 0;
+    auto run = [&](uint64_t from, uint64_t to, bool salvage, bool cube) {
+        refreshes = 0;
+        for (uint64_t now = from; now < to; now += 10) {
+            UiLayout ui;  // a new snapshot: nothing is open until the game's dialogs have been read
+            if (pace.Due(now)) {
+                pace.Read(now);
+                ++refreshes;
+            }
+            ui.salvageOpen = salvage ? 1 : 0;
+            ui.cubeOpen = cube ? 1 : 0;
+            pace.Seen(ui);
+        }
+        return refreshes;
+    };
+    CHECK(pace.Due(0));                         // the first read is due at once
+    CHECK(run(0, 10000, false, false) == 10);   // once a second
+    CHECK(run(10000, 20000, true, false) == 50);  // at the anvil five times a second
+    CHECK(run(20000, 30000, false, true) == 50);  // and at the cube
+    CHECK(run(30000, 40000, false, false) == 10);
+}
+
 static void TestItemNames() {
     const char* path = "test_items_gbid.tsv";
     FILE* f = fopen(path, "wb");
@@ -3098,15 +3418,21 @@ static void TestItemNames() {
     fputs("gbid\tsno\ttype\tcode\tname\tset_gbid\r\n"
           "1638662964\t210851\tHelm\tUnique_Helm_009\tNatalya's Gaze\t269541907\r\n"
           "335491449\t221518\tHelm\tUnique_Helm_015_x1\tCoif\t4294967295\r\n"
+          "760767651\t395305\tHandXbow\tP42_handXbow_norm_unique_03\tThe Demon's Demise\t4294967295\r\n"
+          "2549354844\t460892\tHelm_Necromancer\tP6_Necro_Set_1_Helm\tRathma's Skull Helm\t1113279415\r\n"
+          "1565454584\t4448\tGenericHelm\tHelm_003\tCoif\t4294967295\r\n"
           "12345\t1\tRing\tOld_Format\tNo Set Column\r\n", f);  // 5-column rows still load
     fclose(f);
     ItemNameTable t;
-    CHECK(t.Load(path) && t.size() == 3);
+    CHECK(t.Load(path) && t.size() == 6);
     const ItemNameInfo* n = t.Find(1638662964u);  // > INT_MAX: must parse as unsigned
     CHECK(n != nullptr && n->name == "Natalya's Gaze" && n->type == "Helm" && n->inSet);
     CHECK(t.Find(335491449u) != nullptr && !t.Find(335491449u)->inSet);  // -1 = no set
     CHECK(t.Find(12345u) != nullptr && !t.Find(12345u)->inSet);
     CHECK(t.Find(1) == nullptr);
+    // legendary by the code, however "unique" is written, or by belonging to a set; one missing legendary made the
+    // reader reject the whole list of cubed items
+    CHECK(t.LegendaryGbids() == (std::unordered_set<uint32_t>{1638662964u, 335491449u, 760767651u, 2549354844u}));
     remove(path);
     // slot names (live: quiver in 3, bow in 4)
     CHECK(!strcmp(ItemLocationName(3), "Off hand") && !strcmp(ItemLocationName(4), "Main hand"));
@@ -3138,6 +3464,8 @@ int main() {
     TestClassifyActor();
     TestSnoTable();
     TestItemNames();
+    TestItemReader();
+    TestInventoryPace();
     TestMonsterQuality();
     TestItemAttributes();
     TestUiGeometry();

@@ -6,7 +6,7 @@ synthetic scenes. In-game sessions are short, scripted, and rare.
 ## Layout
 
 - `build/Release/D3Hud.Overlay.exe` — the overlay (all features below)
-- `build/Release/d3hud_tests.exe` — unit tests (also via `ctest`)
+- `build/Release/d3hud_tests.exe`, `build/Release/d3hud_overlay_tests.exe` — the tests (also via `ctest`)
 - Recordings: any path; convention `recordings/<name>.bin`
 
 ## Build & automated checks
@@ -20,7 +20,8 @@ build\Release\D3Hud.Reader.exe --selftest         # finds a marker in a child pr
 ```
 
 The unit tests include every bundled plugin against a fake host (what it draws, what its panel says), so a plugin change is
-checked without the game. Close a running overlay before building (`LNK1104` otherwise).
+checked without the game. The overlay tests let the salvage and the cube automation work in a fake game (no real mouse, no
+real game) and draw the HUD without a window. Close a running overlay before building (`LNK1104` otherwise).
 
 ## M0 manual test cases (run on your desktop, no game involved)
 

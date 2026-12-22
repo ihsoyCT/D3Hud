@@ -1,36 +1,29 @@
 #include "CubeRunner.h"
 
-#include <cstdlib>
 #include <format>
 
 namespace d3hud {
 
-static constexpr ULONGLONG kFocusGraceMs = 1500;   // after Start: the game regains focus
-static constexpr ULONGLONG kHoverMs = 40;          // the game wants a hover before it accepts a click
-static constexpr ULONGLONG kInsertPostMs = 110, kFillPostMs = 110, kTransmutePostMs = 160, kFlipPostMs = 70;
-static constexpr ULONGLONG kPageTimeoutMs = 1500;  // a page flip must show within this
-static constexpr ULONGLONG kJudgeAfterMs = 650;    // the inventory is read every 200 ms: look at it this long after the transmute
+static constexpr uint64_t kFocusGraceMs = 1500;   // after Start: the game regains focus
+static constexpr uint64_t kHoverMs = 40;          // the game wants a hover before it accepts a click
+static constexpr uint64_t kInsertPostMs = 110, kFillPostMs = 110, kTransmutePostMs = 160, kFlipPostMs = 70;
+static constexpr uint64_t kPageTimeoutMs = 1500;  // a page flip must show within this
+static constexpr uint64_t kJudgeAfterMs = 650;    // the inventory is read every 200 ms: look at it this long after the transmute
 static constexpr int kMaxFlipTries = 4;
 static constexpr int kMaxRefusedInARow = 3;
 
-void CubeRunner::Start(HWND overlay, HWND game) {
+void CubeRunner::Start() {
     if (Active()) return;
-    overlay_ = overlay;
-    game_ = game;
-    if (game_ == nullptr || !IsWindow(game_)) {
+    if (!input_.GameExists()) {
         status_ = "needs the game window (start the overlay with --target \"Diablo III\")";
         return;
     }
-    // the click came from the overlay's ImGui: hand focus to the game (retry once - Windows sometimes refuses the first switch)
-    for (int i = 0; i < 2 && GetForegroundWindow() != game_; ++i) {
-        SetForegroundWindow(game_);
-        Sleep(50);
-    }
+    input_.FocusGame();  // the click that started us came from the overlay's ImGui
     step_ = Step::Pick;
-    startedAt_ = GetTickCount64();
+    startedAt_ = input_.NowMs();
     nextAt_ = startedAt_ + 150;
     clickPending_ = false;
-    cursor_ = {-1, -1};
+    cursor_.Reset();
     itemId_ = 0;
     flipTries_ = attempts_ = refusedInARow_ = done_ = 0;
     status_ = "starting";
@@ -48,50 +41,38 @@ void CubeRunner::Finish(const char* note) {
     status_ = std::format("done: {} rare(s) upgraded{}", done_, note);
 }
 
-bool CubeRunner::CursorMovedByUser() const {
-    if (cursor_.x < 0) return false;
-    POINT p;
-    if (!GetCursorPos(&p)) return false;
-    return std::abs(p.x - cursor_.x) > 12 || std::abs(p.y - cursor_.y) > 12;
-}
-
-void CubeRunner::QueueClick(const UiRect& uiRect, float screenW, float screenH, bool right, ULONGLONG hoverMs,
-                            ULONGLONG postMs) {
+void CubeRunner::QueueClick(const UiRect& uiRect, float screenW, float screenH, bool right, uint64_t hoverMs,
+                            uint64_t postMs) {
     const UiRect r = UiToScreen(uiRect, screenW, screenH);
-    POINT p{static_cast<LONG>((r.x0 + r.x1) * 0.5f), static_cast<LONG>((r.y0 + r.y1) * 0.5f)};
-    ClientToScreen(overlay_, &p);
-    SetCursorPos(p.x, p.y);
-    cursor_ = p;
+    const DesktopPoint p = input_.ToDesktop((r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f);
+    input_.MoveCursor(p);
+    cursor_.PlacedAt(p);
     clickPending_ = true;
     clickRight_ = right;
-    clickAt_ = GetTickCount64() + hoverMs;
+    clickAt_ = input_.NowMs() + hoverMs;
     postClickMs_ = postMs;
 }
 
 static bool HasRect(const UiRect& r) { return r.x1 - r.x0 > 2.0f && r.y1 - r.y0 > 2.0f; }
 
-void CubeRunner::Tick(const WorldSnapshot& snap, const CubeRules& rules) {
+void CubeRunner::Tick(const WorldSnapshot& snap, const CubeKeep& keep) {
     if (!Active()) return;
-    const ULONGLONG now = GetTickCount64();
+    const CubeRules& rules = keep.rules;
+    const uint64_t now = input_.NowMs();
     const UiLayout& ui = snap.ui;
     // --- abort conditions (checked every frame) ---
-    if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) return Stop("Esc");
-    if (CursorMovedByUser()) return Stop("mouse moved");
-    if (now - startedAt_ > kFocusGraceMs && GetForegroundWindow() != game_) return Stop("game lost focus");
+    if (input_.EscPressed()) return Stop("Esc");
+    if (cursor_.MovedByUser(input_)) return Stop("mouse moved");
+    if (now - startedAt_ > kFocusGraceMs && !input_.GameHasFocus()) return Stop("game lost focus");
     if (!ui.cubeOpen || !ui.cubeRecipesOpen || !ui.inventoryOpen) return Stop("the cube or the inventory was closed");
 
-    RECT client;
-    GetClientRect(overlay_, &client);
-    const float w = static_cast<float>(client.right), h = static_cast<float>(client.bottom);
-    const ULONGLONG extra = static_cast<ULONGLONG>(rules.extraDelayMs);
+    float w = 0.f, h = 0.f;
+    input_.ViewSize(&w, &h);
+    const uint64_t extra = static_cast<uint64_t>(rules.extraDelayMs);
 
     if (clickPending_) {
         if (now < clickAt_) return;
-        INPUT in[2] = {};
-        in[0].type = in[1].type = INPUT_MOUSE;
-        in[0].mi.dwFlags = clickRight_ ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
-        in[1].mi.dwFlags = clickRight_ ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
-        SendInput(2, in, sizeof(INPUT));
+        input_.Click(clickRight_);
         clickPending_ = false;
         nextAt_ = now + postClickMs_ + extra;  // let the game see the click
         return;
@@ -114,7 +95,7 @@ void CubeRunner::Tick(const WorldSnapshot& snap, const CubeRules& rules) {
             const ItemSnapshot* best = nullptr;
             for (uint16_t i = 0; i < snap.itemCount; ++i) {
                 const ItemSnapshot& it = snap.items[i];
-                if (!IsUpgradeRareCandidate(it, rules, rejected_)) continue;
+                if (!IsUpgradeRareCandidate(it, keep, rejected_)) continue;
                 if (best == nullptr || it.gridX < best->gridX || (it.gridX == best->gridX && it.gridY < best->gridY)) best = &it;
             }
             if (best == nullptr) return Finish("");

@@ -81,26 +81,52 @@ function draw.tag(x, y, text, rgb, scale, opts)
     return w, h
 end
 
+-- One row of tags from items[first] on: as many as fit into `maxw`, but at least one. Returns the last one drawn and the
+-- width of the row.
+local function tag_row(x, y, items, widths, first, scale, maxw, gap, opts)
+    local last, total = first, widths[first]
+    while last < #items and total + gap + widths[last + 1] <= maxw do
+        last = last + 1
+        total = total + gap + widths[last]
+    end
+    if opts.anchor == "center" then x = x - total / 2 end
+    for i = first, last do
+        draw.tag(x, y, items[i].text, items[i].color, scale, opts)
+        x = x + widths[i] + gap
+    end
+    return last, total
+end
+
+local function tag_widths(items, scale, opts)
+    local widths, h = {}, 0
+    for i, item in ipairs(items) do widths[i], h = draw.tag_size(item.text, scale, opts) end
+    return widths, h
+end
+
 -- A row of tags, items = { {text = "Molten", color = 0xFF6A3D}, ... }, left to right. Tags that do not fit
 -- into `maxw` are left out. opts: anchor = "center" (x is the middle of the row), gap (px), plus the tag options.
 -- Returns the width and height of the row.
 function draw.tags(x, y, items, scale, maxw, opts)
     opts = opts or {}
-    local gap = opts.gap or 3
-    local widths, h = {}, 0
-    for i, item in ipairs(items) do widths[i], h = draw.tag_size(item.text, scale, opts) end
-    local n, total = #items, 0
-    for i = 1, n do total = total + widths[i] + (i > 1 and gap or 0) end
-    while n > 1 and total > maxw do
-        total = total - widths[n] - gap
-        n = n - 1
-    end
-    if opts.anchor == "center" then x = x - total / 2 end
-    for i = 1, n do
-        draw.tag(x, y, items[i].text, items[i].color, scale, opts)
-        x = x + widths[i] + gap
-    end
+    local widths, h = tag_widths(items, scale, opts)
+    if #items == 0 then return 0, 0 end
+    local _, total = tag_row(x, y, items, widths, 1, scale, maxw, opts.gap or 3, opts)
     return total, h
+end
+
+-- The same, but no tag is left out: those that do not fit go on in further rows below. A tag wider than `maxw` gets a
+-- row of its own. Returns the width of the widest row and the height of all rows.
+function draw.tag_rows(x, y, items, scale, maxw, opts)
+    opts = opts or {}
+    local gap = opts.gap or 3
+    local widths, h = tag_widths(items, scale, opts)
+    local widest, height, first = 0, 0, 1
+    while first <= #items do
+        if first > 1 then height = height + gap end
+        local last, total = tag_row(x, y + height, items, widths, first, scale, maxw, gap, opts)
+        widest, height, first = math.max(widest, total), height + h, last + 1
+    end
+    return widest, height
 end
 
 return draw

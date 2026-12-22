@@ -314,7 +314,7 @@ static ImU32 Rgba(uint32_t rgb, int alpha) {
 // pylons/shrines are not drawn at all.
 static void DrawActorMarker(ImDrawList* dl, const ActorSnapshot& a, Vec2 px, int alpha, const MinimapLayout& L,
                             float dist = -1.f) {
-    const KindStyle& st = L.kinds[static_cast<int>(a.kind)];
+    const KindStyle& st = L.kinds[static_cast<int>(MapKind(a))];
     if (!st.show) return;
     if (st.maxDist > 0.f && dist > st.maxDist) return;
     if ((a.kind == ActorKind::Pylon || a.kind == ActorKind::Shrine) && (a.itemFlags & kActorFlagUsed)) return;
@@ -489,16 +489,15 @@ void HudRenderer::DrawMinimap(const WorldSnapshot& snap, const HudOptions& opt) 
     // Actors: inside the circle at full strength; beyond the rim (optional) at
     // their true scaled position anywhere on screen, faded.
     int trashCount = 0;  // thinning: with a limit set, draw every `stride`-th trash/minion dot
+    const auto isTrash = [](const ActorSnapshot& a) { return MapKind(a) == ActorKind::Trash || MapKind(a) == ActorKind::Minion; };
     if (layout_.trashLimit > 0)
-        for (uint16_t i = 0; i < snap.actorCount; ++i)
-            trashCount += snap.actors[i].kind == ActorKind::Trash || snap.actors[i].kind == ActorKind::Minion;
+        for (uint16_t i = 0; i < snap.actorCount; ++i) trashCount += isTrash(snap.actors[i]);
     const int stride = layout_.trashLimit > 0 ? std::max(1, (trashCount + layout_.trashLimit - 1) / layout_.trashLimit) : 1;
     int trashSeen = 0;
     for (uint16_t i = 0; i < snap.actorCount; ++i) {
         const ActorSnapshot& a = snap.actors[i];
         if (a.kind == ActorKind::Player) continue;  // the centre marker is the player
-        if ((a.kind == ActorKind::Trash || a.kind == ActorKind::Minion) && stride > 1 && (trashSeen++ % stride) != 0)
-            continue;
+        if (stride > 1 && isTrash(a) && (trashSeen++ % stride) != 0) continue;
         Vec2 px;
         const bool inside = WorldToMinimap(a.world, snap.playerPos, unitsPerPx, center, radiusPx, &px,
                                            nullptr, opt.mapOrientation);
@@ -517,8 +516,8 @@ void HudRenderer::DrawMinimap(const WorldSnapshot& snap, const HudOptions& opt) 
         float bestDist = FLT_MAX;
         for (uint16_t i = 0; i < snap.actorCount; ++i) {
             const ActorSnapshot& a = snap.actors[i];
-            if ((a.kind != ActorKind::Rare && a.kind != ActorKind::Champion) || !layout_.kinds[static_cast<int>(a.kind)].show)
-                continue;
+            const ActorKind kind = MapKind(a);
+            if ((kind != ActorKind::Rare && kind != ActorKind::Champion) || !layout_.kinds[static_cast<int>(kind)].show) continue;
             const float d = std::hypot(a.world.x - snap.playerPos.x, a.world.y - snap.playerPos.y);
             if (d < bestDist) { bestDist = d; best = &a; }
         }
@@ -581,45 +580,48 @@ void HudRenderer::DrawMinimap(const WorldSnapshot& snap, const HudOptions& opt) 
 // Calibration (Settings > Minimap): move/scale our dots until they sit on the
 // game's own minimap icons (pylon, waypoint, ...), then Save.
 void HudRenderer::DrawMinimapSettings() {
-    ImGui::Checkbox("draw over the game's minimap", &layout_.onGameMap);
-    ImGui::Checkbox("draw actors beyond the rim", &layout_.beyondRim);
-    ImGui::Checkbox("follow the game's minimap automatically (recommended)", &layout_.autoMinimap);
+    bool ch = false;
+    ch |= ImGui::Checkbox("draw over the game's minimap", &layout_.onGameMap);
+    ch |= ImGui::Checkbox("draw actors beyond the rim", &layout_.beyondRim);
+    ch |= ImGui::Checkbox("follow the game's minimap automatically (recommended)", &layout_.autoMinimap);
     if (layout_.onGameMap && layout_.autoMinimap) {
         if (minimapFound_) ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "game minimap found: position and size are taken from it");
         else ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "game minimap not found: using the manual placement below");
     }
     ImGui::BeginDisabled(layout_.autoMinimap && minimapFound_);
-    ImGui::SliderFloat("from right edge", &layout_.rightOffset, 0.0f, 0.5f, "%.3f");
-    ImGui::SliderFloat("from top edge", &layout_.topOffset, 0.0f, 0.5f, "%.3f");
-    ImGui::SliderFloat("radius", &layout_.radius, 0.03f, 0.4f, "%.3f");
+    ch |= ImGui::SliderFloat("from right edge", &layout_.rightOffset, 0.0f, 0.5f, "%.3f");
+    ch |= ImGui::SliderFloat("from top edge", &layout_.topOffset, 0.0f, 0.5f, "%.3f");
+    ch |= ImGui::SliderFloat("radius", &layout_.radius, 0.03f, 0.4f, "%.3f");
     ImGui::EndDisabled();
-    ImGui::SliderFloat("zoom (world units to rim)", minimapFound_ ? &layout_.autoWorldRadius : &layout_.worldRadius, 20.0f,
+    ch |= ImGui::SliderFloat("zoom (world units to rim)", minimapFound_ ? &layout_.autoWorldRadius : &layout_.worldRadius, 20.0f,
                        400.0f, "%.0f");
 
     ImGui::SeparatorText("Markers");
-    ImGui::SliderFloat("marker size", &layout_.markerScale, 0.5f, 3.0f, "x%.2f");
-    ImGui::Checkbox("dark outline", &layout_.outline);
+    ch |= ImGui::SliderFloat("marker size", &layout_.markerScale, 0.5f, 3.0f, "x%.2f");
+    ch |= ImGui::Checkbox("dark outline", &layout_.outline);
     ImGui::SameLine();
-    ImGui::Checkbox("markers on the TAB map", &layout_.bigMapMarkers);
-    ImGui::Checkbox("map prediction", &layout_.showScenes);
+    ch |= ImGui::Checkbox("markers on the TAB map", &layout_.bigMapMarkers);
+    ch |= ImGui::Checkbox("map prediction", &layout_.showScenes);
     ImGui::SameLine();
-    ImGui::Checkbox("Entrance/Exit labels", &layout_.sceneLabels);
-    ImGui::Checkbox("distance on pylon/shrine names", &layout_.distanceLabels);
+    ch |= ImGui::Checkbox("Entrance/Exit labels", &layout_.sceneLabels);
+    ch |= ImGui::Checkbox("distance on pylon/shrine names", &layout_.distanceLabels);
     ImGui::SameLine();
-    ImGui::Checkbox("arrow to the nearest pylon when off the map", &layout_.pylonArrow);
-    ImGui::Checkbox("ring on the nearest rare/champion", &layout_.eliteRing);
-    ImGui::SliderInt("max trash dots (0 = all)", &layout_.trashLimit, 0, 200);
+    ch |= ImGui::Checkbox("arrow to the nearest pylon when off the map", &layout_.pylonArrow);
+    ch |= ImGui::Checkbox("ring on the nearest rare/champion", &layout_.eliteRing);
+    ch |= ImGui::SliderInt("max trash dots (0 = all)", &layout_.trashLimit, 0, 200);
     {
         float c[3] = {((layout_.playerRgb >> 16) & 255) / 255.f, ((layout_.playerRgb >> 8) & 255) / 255.f,
                       (layout_.playerRgb & 255) / 255.f};
-        if (ImGui::ColorEdit3("player arrow (own minimap)", c, ImGuiColorEditFlags_NoInputs))
+        if (ImGui::ColorEdit3("player arrow (own minimap)", c, ImGuiColorEditFlags_NoInputs)) {
             layout_.playerRgb = (static_cast<uint32_t>(c[0] * 255.f + 0.5f) << 16) |
                                 (static_cast<uint32_t>(c[1] * 255.f + 0.5f) << 8) | static_cast<uint32_t>(c[2] * 255.f + 0.5f);
+            ch = true;
+        }
         ImGui::SameLine();
         ImGui::SetNextItemWidth(120.0f * layout_.uiScale);
-        ImGui::SliderFloat("size", &layout_.playerSize, 3.0f, 20.0f, "%.0f");
+        ch |= ImGui::SliderFloat("size", &layout_.playerSize, 3.0f, 20.0f, "%.0f");
     }
-    ImGui::SliderFloat("prediction opacity", &layout_.sceneAlpha, 0.0f, 2.0f, "x%.2f");
+    ch |= ImGui::SliderFloat("prediction opacity", &layout_.sceneAlpha, 0.0f, 2.0f, "x%.2f");
     if (ImGui::BeginTable("kinds", 8,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY,
                           ImVec2(0.0f, std::max(120.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 2.2f)))) {
@@ -641,41 +643,45 @@ void HudRenderer::DrawMinimapSettings() {
             ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(Rgba(st.rgb, 255)), "%s",
                                ActorKindName(static_cast<ActorKind>(k)));
             ImGui::TableNextColumn();
-            ImGui::Checkbox("##show", &st.show);
+            ch |= ImGui::Checkbox("##show", &st.show);
             ImGui::TableNextColumn();
             float rgb[3] = {((st.rgb >> 16) & 255) / 255.f, ((st.rgb >> 8) & 255) / 255.f, (st.rgb & 255) / 255.f};
             if (ImGui::ColorEdit3("##color", rgb, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) {
                 st.rgb = (static_cast<uint32_t>(rgb[0] * 255.f + 0.5f) << 16) |
                          (static_cast<uint32_t>(rgb[1] * 255.f + 0.5f) << 8) |
                          static_cast<uint32_t>(rgb[2] * 255.f + 0.5f);
+                ch = true;
             }
             ImGui::TableNextColumn();
             int shape = static_cast<int>(st.shape);
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::Combo("##shape", &shape, "Dot\0Ring\0Diamond\0Filled diamond\0"))
+            if (ImGui::Combo("##shape", &shape, "Dot\0Ring\0Diamond\0Filled diamond\0")) {
                 st.shape = static_cast<MarkerShape>(shape);
+                ch = true;
+            }
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::DragFloat("##size", &st.size, 0.1f, 0.5f, 16.0f, "%.1f");
+            ch |= ImGui::DragFloat("##size", &st.size, 0.1f, 0.5f, 16.0f, "%.1f");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::DragFloat("##alpha", &st.alpha, 0.01f, 0.0f, 1.0f, "%.2f");
+            ch |= ImGui::DragFloat("##alpha", &st.alpha, 0.01f, 0.0f, 1.0f, "%.2f");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::DragFloat("##maxdist", &st.maxDist, 1.0f, 0.0f, 1000.0f, st.maxDist > 0.f ? "%.0f" : "off");
+            ch |= ImGui::DragFloat("##maxdist", &st.maxDist, 1.0f, 0.0f, 1000.0f, st.maxDist > 0.f ? "%.0f" : "off");
             ImGui::TableNextColumn();
             if (k == static_cast<int>(ActorKind::Pylon) || k == static_cast<int>(ActorKind::Shrine) ||
                 k == static_cast<int>(ActorKind::PylonSpawn)) {
-                ImGui::Checkbox("name", &st.label);
+                ch |= ImGui::Checkbox("name", &st.label);
                 ImGui::SameLine();
             }
-            ImGui::Checkbox("pulse", &st.pulse);
+            ch |= ImGui::Checkbox("pulse", &st.pulse);
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
 
-    if (ImGui::Button("Save")) layoutStatus_ = layout_.Save(layoutPath_) ? "saved" : "save FAILED";
+    if (ch) layoutStatus_ = "changed, not saved yet";
+    if (ImGui::Button("Save")) SaveLayout();
     ImGui::SameLine();
     if (ImGui::Button("Reset placement")) {
         const MinimapLayout d;
@@ -748,6 +754,8 @@ void HudRenderer::DrawActorPanel(const WorldSnapshot& snap, const HudOptions& op
             ImGui::TableNextColumn();
             if ((a.kind == ActorKind::Pylon || a.kind == ActorKind::Shrine) && (a.itemFlags & kActorFlagUsed))
                 ImGui::TextDisabled("%s (used)", a.name);
+            else if (MapKind(a) != a.kind)
+                ImGui::TextDisabled("%s (copy)", a.name);
             else
                 ImGui::TextUnformatted(a.name);
             ImGui::TableNextColumn();
@@ -1536,7 +1544,8 @@ void HudRenderer::DrawAutoSalvage(const WorldSnapshot& snap, HudOptions& opt) {
     if (cw < 4.0f || ch < 4.0f) return;  // not laid out
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     SafeArea& safe = layout_.safeArea;
-    const bool showSafe = !layout_.safeOnlyAtAnvil || snap.ui.salvageOpen;  // see Settings > Auto salvage
+    // where something would be destroyed: at the anvil and at the cube (see Settings > Auto salvage)
+    const bool showSafe = !layout_.safeOnlyAtAnvil || snap.ui.salvageOpen || (snap.ui.cubeOpen && snap.ui.cubeRecipesOpen);
     if (!showSafe) editSafeArea_ = false;
 
     // safe cells: edit by clicking (only while the overlay takes input)
@@ -1666,7 +1675,8 @@ void HudRenderer::DrawCubePanel(const WorldSnapshot& snap, HudOptions& opt) {
         } else if (!CubePageIs(ui, rules.upgradeSig)) {
             ImGui::TextDisabled("go to the Upgrade Rare page");
         } else {
-            const int candidates = CountUpgradeCandidates(snap.items, snap.itemCount, rules, rejected);
+            const int candidates =
+                CountUpgradeCandidates(snap.items, snap.itemCount, {rules, layout_.safeArea, layout_.salvageRules}, rejected);
             const int affordable = UpgradeRareAffordable(snap.wallet);
             int n = std::min(candidates, affordable);
             if (rules.maxPerRun > 0) n = std::min(n, rules.maxPerRun);
@@ -1684,7 +1694,7 @@ void HudRenderer::DrawCubePanel(const WorldSnapshot& snap, HudOptions& opt) {
                     }
                 }
             } else if (candidates == 0) {
-                ImGui::TextDisabled("no rares to upgrade in the backpack");
+                ImGui::TextDisabled("no rares to upgrade (the safe area and items\nyou never salvage are left alone)");
             } else {
                 ImGui::TextDisabled("not enough materials");
             }
@@ -1706,8 +1716,9 @@ void HudRenderer::DrawCubeSettings() {
     ImGui::SeparatorText("Safety");
     ch |= ImGui::Checkbox("confirm before starting (click the button twice)", &R.confirm);
     ch |= ImGui::Checkbox("keep items that are in an Armory loadout", &R.protectArmory);
-    ImGui::TextDisabled("Rares the salvage rules mark \"keep\" are never used. Esc, moving the mouse, closing the cube or the\n"
-                        "inventory, or the game losing focus stops a run at once.");
+    ImGui::TextDisabled("Rares in the safe area, and item types and names that are never salvaged (Settings > Auto salvage), are\n"
+                        "never used. Esc, moving the mouse, closing the cube or the inventory, or the game losing focus stops a\n"
+                        "run at once.");
     ImGui::SliderInt("max transmutes per run (0 = no limit)", &R.maxPerRun, 0, 250);
     ch |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SliderInt("extra delay between clicks (ms)", &R.extraDelayMs, 0, 500);
@@ -1733,7 +1744,8 @@ void HudRenderer::DrawSalvageSettings() {
     ImGui::Checkbox("edit safe area", &editSafeArea_);
     ImGui::SameLine();
     ImGui::TextDisabled("(open the inventory, click backpack cells; %d safe cells)", layout_.safeArea.Count());
-    ch |= ImGui::Checkbox("show the safe area and its editor only at the blacksmith's salvage tab", &layout_.safeOnlyAtAnvil);
+    ch |= ImGui::Checkbox("show the safe area and its editor only at the salvage tab and Kanai's Cube", &layout_.safeOnlyAtAnvil);
+    ImGui::TextDisabled("The safe area and the two \"never salvage\" lists below also keep rares out of Kanai's Cube.");
     ch |= ImGui::Checkbox("keep ancient/primal of equipped", &R.protectEquippedAncients);
     ch |= ImGui::Checkbox("keep items that are in an Armory loadout", &R.protectArmory);
     ch |= ImGui::Checkbox("keep every ancient", &R.keepAncient);
@@ -2287,19 +2299,24 @@ void HudRenderer::DrawItemSettings() {
 // Settings > Ground labels.
 void HudRenderer::DrawLabelSettings() {
     LabelStyle& L = layout_.labels;
-    ImGui::Checkbox("label items on the ground", &L.enabled);
-    ImGui::Combo("which items", &L.mode, "Legendary + set\0Ancient / primal only\0Sets only\0");
-    ImGui::Checkbox("always label bonus drops", &L.showBonus);
-    ImGui::Checkbox("filled plate for ancient / primal (like TurboHUD)", &L.fill);
-    ImGui::Checkbox("red label for items of an Armory loadout (any rarity)", &L.markArmory);
-    ImGui::Checkbox("ring on the floor under drops", &L.circles);
+    bool ch = false;
+    ch |= ImGui::Checkbox("label items on the ground", &L.enabled);
+    ch |= ImGui::Combo("which items", &L.mode, "Legendary + set\0Ancient / primal only\0Sets only\0");
+    ch |= ImGui::Checkbox("always label bonus drops", &L.showBonus);
+    ch |= ImGui::Checkbox("filled plate for ancient / primal (like TurboHUD)", &L.fill);
+    ch |= ImGui::Checkbox("red label for items of an Armory loadout (any rarity)", &L.markArmory);
+    ch |= ImGui::Checkbox("ring on the floor under drops", &L.circles);
     ImGui::SliderFloat("text size", &L.scale, 0.6f, 2.5f, "x%.2f");
+    ch |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SliderFloat("background darkness", &L.bgAlpha, 0.0f, 1.0f, "%.2f");
-    auto colour = [](const char* name, uint32_t* rgb) {
+    ch |= ImGui::IsItemDeactivatedAfterEdit();
+    auto colour = [&ch](const char* name, uint32_t* rgb) {
         float c[3] = {((*rgb >> 16) & 255) / 255.f, ((*rgb >> 8) & 255) / 255.f, (*rgb & 255) / 255.f};
-        if (ImGui::ColorEdit3(name, c, ImGuiColorEditFlags_NoInputs))
+        if (ImGui::ColorEdit3(name, c, ImGuiColorEditFlags_NoInputs)) {
             *rgb = (static_cast<uint32_t>(c[0] * 255.f + 0.5f) << 16) | (static_cast<uint32_t>(c[1] * 255.f + 0.5f) << 8) |
                    static_cast<uint32_t>(c[2] * 255.f + 0.5f);
+            ch = true;
+        }
     };
     colour("legendary", &L.colLegendary);
     colour("set", &L.colSet);
@@ -2307,14 +2324,13 @@ void HudRenderer::DrawLabelSettings() {
     colour("bonus drop", &L.colBonus);
     colour("armory item", &L.colArmory);
     ImGui::TextDisabled("Colours also apply to the Drops panel.");
-    if (ImGui::Button("Save")) layoutStatus_ = layout_.Save(layoutPath_) ? "saved" : "save FAILED";
-    ImGui::SameLine();
     if (ImGui::Button("Reset labels")) {
         L = LabelStyle();
-        layoutStatus_ = "labels reset (not saved)";
+        ch = true;
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%s", layoutStatus_);
+    if (ch) SaveLayout();
 }
 
 void HudRenderer::DrawSettings(const WorldSnapshot&, const HudOptions& opt) {

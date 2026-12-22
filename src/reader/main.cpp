@@ -42,13 +42,14 @@
 #include "Process.h"
 #include "SharedRing.h"
 #include "GroundEffects.h"
+#include "InventoryPace.h"
 #include "PlayerStats.h"
 #include "SharedScan.h"
 #include "SnoTable.h"
 #include "UiControls.h"
 #include "ArmoryTable.h"
 #include "CubeTable.h"
-#include "ItemTags.h"
+#include "ItemReader.h"
 #include "WalletTable.h"
 
 using namespace d3hud;
@@ -356,49 +357,6 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
             s.itemFlags = kActorFlagUsed;
     }
     return unresolvedCount;
-}
-
-// Name, rarity, ancient/primal, unidentified and augment of one item (wherever
-// it is). False if its attribute group is not located yet (rarity Unknown).
-static bool DescribeItem(const Process& proc, const AttribTable& attribs, const ItemNameTable& names,
-                         const SnoInfo& info, const AcdItemRecord& r, ItemSnapshot* it) {
-    it->id = r.acd;
-    it->snoId = r.sno;
-    // display name by GBID; the internal SNO name if the table has no entry
-    const ItemNameInfo* n = names.Find(r.gbid);
-    if (n != nullptr) {
-        strncpy_s(it->name, n->name.c_str(), _TRUNCATE);
-        strncpy_s(it->typeName, n->type.c_str(), _TRUNCATE);
-        it->height = n->height;
-        it->bonus = IsBonusDrop(n->type, n->name) ? 1 : 0;
-        if (n->type == "TreasureBag") strncpy_s(it->tag, HoradricCacheTag(n->code.c_str()).c_str(), _TRUNCATE);  // "A3: T10"
-    } else {
-        strncpy_s(it->name, info.name.c_str(), _TRUNCATE);
-    }
-    // properties from the item's attribute group; missing attributes mean 0
-    uint32_t quality = 0, ancient = 0, unid = 0, augment = 0;
-    const AttribTable::Result qres = attribs.Get(proc, r.attribGroup, kAttrItemQualityLevel, &quality);
-    // Worn gear always has a quality. "Not found" there means the block we hold is a stale one (the game moved its
-    // attributes): report it as unresolved so the caller rescans, instead of showing everything as common/identified.
-    const bool wornButBlank = qres == AttribTable::Result::NotFound && r.location >= 1 && r.location <= 13;
-    if (qres == AttribTable::Result::Unresolved || wornButBlank) {
-        it->identified = !r.unidentified;  // fallback: gear-only ACD flag
-        it->rarity = ItemRarity::Unknown;  // not "Common": we simply don't know yet
-        return false;
-    }
-    attribs.Get(proc, r.attribGroup, kAttrAncientRank, &ancient);
-    attribs.Get(proc, r.attribGroup, kAttrUnidentified, &unid);
-    attribs.Get(proc, r.attribGroup, kAttrAugmentGemRank, &augment);
-    uint32_t stackHi = 0, stackLo = 0;  // a stack of gems or materials: Hi << 32 | Lo
-    attribs.Get(proc, r.attribGroup, kAttrItemStackQuantityHi, &stackHi);
-    attribs.Get(proc, r.attribGroup, kAttrItemStackQuantityLo, &stackLo);
-    it->stack = stackHi != 0 ? 0xFFFFFFFFu : stackLo;
-    it->rarity = RarityFromQuality(quality, n != nullptr && n->inSet);
-    it->ancient = ancient == 1;
-    it->primal = ancient >= 2;
-    it->identified = unid != 1;
-    it->augmentRank = static_cast<uint8_t>(std::min<uint32_t>(augment, 255));
-    return true;
 }
 
 // Equipped + backpack items from the ACD table: equipped by slot, then the
@@ -1629,7 +1587,8 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
     double statRead = 0, statFill = 0;
     int statTicks = 0, statPublished = 0, statUnresolved = 0;
     ULONGLONG statSince = GetTickCount64();
-    // inventory changes slowly: refresh ~1 Hz, copy into every snapshot
+    // inventory changes slowly: refresh ~1 Hz (faster at the anvil and the cube), copy into every snapshot
+    InventoryPace inventoryPace;
     ULONGLONG inventoryAt = 0;
     // buffs and cooldowns of the player: its whole attribute map is ~1000 entries, so read it ~10 Hz and
     // copy the result into every snapshot; the game clock is extrapolated between reads (Effects.h)
@@ -1737,11 +1696,12 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
             statSince = GetTickCount64();
         }
         if (ok) {
-            if (acds.baseCount() > 0 && GetTickCount64() - inventoryAt >= (snap.ui.salvageOpen || snap.ui.cubeOpen ? 200u : 1000u)) {
+            if (acds.baseCount() > 0 && inventoryPace.Due(GetTickCount64())) {
                 const int itemsUnresolved = BuildInventory(proc, acds, attribs, sno, itemNames,
                                                            &inventory, &itemGroups, &stash, &ownAnnIds, &armoryIds);
                 healthItemsUnresolved = itemsUnresolved;
                 inventoryAt = GetTickCount64();
+                inventoryPace.Read(inventoryAt);
                 // the loadouts the items above were just marked with (one refresh behind); not found or moved:
                 // search again, rarely when there are none (an account without loadouts costs a pass each time)
                 std::unordered_set<uint32_t> fresh;
@@ -1812,6 +1772,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
             snap.itemCount = static_cast<uint16_t>(inventory.size());
             std::copy(inventory.begin(), inventory.end(), snap.items);
             ReadGameUi(proc, gameUi, &snap.ui);
+            inventoryPace.Seen(snap.ui);
             if (playerAcd != 0xFFFFFFFF && acds.baseCount() > 0) {
                 const ULONGLONG nowMs = GetTickCount64();
                 if (nowMs - effectsAt >= 100) {

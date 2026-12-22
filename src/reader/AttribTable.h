@@ -77,6 +77,11 @@ public:
     enum class Result { Found, NotFound, Unresolved };
     Result Get(const Process& proc, uint32_t groupId, uint32_t index, uint32_t* value) const;
 
+    // True when a known block holds the group with at least one attribute in it. A block the game has freed can keep the
+    // header of a group while its buckets are empty (or point at memory that is used for something else by now): Get then
+    // answers NotFound for every attribute, although nothing is known about the group.
+    [[nodiscard]] bool HasEntries(const Process& proc, uint32_t groupId) const;
+
     // Every entry of a group (research: buffs and cooldowns carry the power SNO as modifier).
     // Same Found/Unresolved meaning as Get; NotFound when the group header is unreadable.
     Result Enumerate(const Process& proc, uint32_t groupId, std::vector<AttribEntry>* out) const;

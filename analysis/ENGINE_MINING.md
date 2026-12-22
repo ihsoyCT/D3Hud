@@ -579,9 +579,9 @@ flagged actors and logs any single-snapshot loss of more than a quarter of an el
   dword with the number of items** (42 on the test character: 42 entries, then `0x2A`). TurboHUD keeps the same list at +38200 of
   its player data block. Checked live: the list held Squirt's Necklace and Bindings of the Lesser Gods (both worn by the test
   character) and 40 more classics; the user's screenshot of a cubed ancient sword's tooltip shows the filled "cubed" diamond (the tooltip draws a filled diamond in front of the legendary power
-  of a cubed item, a plain one otherwise). Shape for discovery: a 512-dword window whose non-empty entries are all legendary GBIDs
-  (items_gbid.tsv, code `Unique_*`) and whose 513th dword equals their number; the other windows of legendary GBIDs in memory (item
-  databases) have other values mixed in. Just in front of it sits a second, shorter list (7 entries: the five Conqueror's pieces,
+  of a cubed item, a plain one otherwise). Shape for discovery: a 512-dword window whose non-empty entries are legendary GBIDs
+  (items_gbid.tsv: "unique" in the code in either case, or a set item; one entry in ten may be unknown to the table) and whose
+  513th dword equals their number; the other windows of legendary GBIDs in memory (item databases) have other values mixed in. Just in front of it sits a second, shorter list (7 entries: the five Conqueror's pieces,
   The Butcher's Cleaver, Wirt's Leg; count 8) - not identified.
 - **"Can be cubed"** is not in game memory: TurboHUD answers it from a list inside `Turbo.SNO.dll` (`GetKanaiItems`,
   `CanKanaiCube`), not from the process.

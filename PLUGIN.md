@@ -31,7 +31,8 @@ plugins/myplugin/
 - Every folder of `plugins/` with a `plugin.lua` is loaded at start, in alphabetical order, one Lua state each. There is **no
   reload**: restart the overlay after changing a plugin.
 - `main.lua` runs once, at load. This is where a plugin registers everything it has: settings, event handlers, boxes, panels,
-  pages. After that the host calls the registered functions.
+  pages. After that the host calls the registered functions. If `main.lua` ends with an error the plugin is not loaded, and
+  nothing it had registered until then stays.
 - An error inside a call is logged with the plugin's name (Settings > Plugins). After **5 errors** the plugin is switched off
   until the next start.
 - The user can switch a plugin off and on at **Settings > Plugins** (an *enabled* checkbox): off, none of its code runs and its
@@ -371,6 +372,7 @@ plugins should use them instead of their own helpers.
 | `draw.bar(x0, y0, w, h, fraction, rgb)` | a bar: black border, dark back, `rgb` as fill |
 | `draw.tag(x, y, text, rgb, scale [, opts])` | a label box: border in `rgb`, translucent fill of the same colour, black or white text chosen by `draw.contrast`. `opts.alpha` (fill 0..255, default `draw.TAG_FILL`), `opts.padding`, `opts.text` forces the text colour. Returns width, height |
 | `draw.tags(x, y, items, scale, maxw [, opts])` | a row of tags, `items = { {text=, color=}, ... }`; what does not fit into `maxw` is left out; `opts.anchor = "center"`, `opts.gap` |
+| `draw.tag_rows(x, y, items, scale, maxw [, opts])` | the same tags, but what does not fit goes on in further rows below; returns the width of the widest row and the height of all of them |
 | `draw.tag_size(text, scale [, opts])` | width, height and padding of a tag |
 | `draw.shadowed(x, y, argb, text, scale)` | text with a black drop shadow |
 | `draw.fit(text, maxw, scale)` | text cut with `..` to fit |

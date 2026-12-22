@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <unordered_set>
 
+#include "Salvage.h"
 #include "Snapshot.h"
 #include "Wallet.h"
 
@@ -38,15 +39,25 @@ inline bool CubePageIs(const UiLayout& ui, const uint32_t sig[2]) {
     return CubeSigKnown(sig) && ui.cubeRecipesOpen && ui.cubePageSig[0] == sig[0] && ui.cubePageSig[1] == sig[1];
 }
 
+// What decides about an item: the cube's own rules, and the safe area and the "never" lists of the salvage. The upgrade
+// destroys the rare just like the anvil does, so what the user keeps from one is kept from the other. The rarities ticked
+// for the salvage do not count here: whoever keeps rares from the anvil may well be saving them for the cube.
+struct CubeKeep {
+    const CubeRules& rules;
+    const SafeArea& safe;
+    const SalvageRules& salvage;
+};
+
 // May this backpack item go into "Upgrade Rare"? Conservative: only an identified, single, ordinary rare that is not
 // protected. The game itself refuses what is below its level limit; the runner then sees the item come back.
-inline bool IsUpgradeRareCandidate(const ItemSnapshot& it, const CubeRules& rules,
+inline bool IsUpgradeRareCandidate(const ItemSnapshot& it, const CubeKeep& keep,
                                    const std::unordered_set<uint64_t>& rejected) {
     if (it.location != kItemLocationBackpack) return false;
     if (it.rarity != ItemRarity::Rare || !it.identified) return false;
     if (it.stack > 1 || it.bonus != 0) return false;
-    if (it.verdict == SalvageVerdict::Keep) return false;  // the user's own "keep" rules say so
-    if (rules.protectArmory && it.armory != 0) return false;
+    if (it.verdict == SalvageVerdict::Keep) return false;  // somebody has already decided to keep it
+    if (IsOffLimits(it, keep.safe, keep.salvage)) return false;
+    if (keep.rules.protectArmory && it.armory != 0) return false;
     return rejected.count(it.id) == 0;
 }
 
@@ -64,10 +75,10 @@ inline int UpgradeRareAffordable(const WalletSnapshot& w) {
     return static_cast<int>(n > 100000 ? 100000 : n);
 }
 
-inline int CountUpgradeCandidates(const ItemSnapshot* items, int count, const CubeRules& rules,
+inline int CountUpgradeCandidates(const ItemSnapshot* items, int count, const CubeKeep& keep,
                                   const std::unordered_set<uint64_t>& rejected) {
     int n = 0;
-    for (int i = 0; i < count; ++i) n += IsUpgradeRareCandidate(items[i], rules, rejected);
+    for (int i = 0; i < count; ++i) n += IsUpgradeRareCandidate(items[i], keep, rejected);
     return n;
 }
 

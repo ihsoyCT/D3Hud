@@ -42,12 +42,16 @@ add_library(d3hud_plugins STATIC src/plugins/LuaPlugin.cpp)
 target_include_directories(d3hud_plugins PUBLIC src/plugins)
 target_link_libraries(d3hud_plugins PUBLIC d3hud_core lua)
 
-add_executable(D3Hud.Overlay
-    src/overlay/main.cpp
-    src/overlay/HudRenderer.cpp src/overlay/ReaderProcess.cpp src/overlay/SalvageRunner.cpp src/overlay/CubeRunner.cpp
-    src/overlay/PluginHost.cpp src/overlay/ImageStore.cpp)
-target_include_directories(D3Hud.Overlay PRIVATE src/overlay src/core)
-target_link_libraries(D3Hud.Overlay PRIVATE d3hud_core d3hud_plugins imgui d3d11 dxgi dxguid dcomp windowscodecs ole32)
+# The overlay without its window: what it draws, and the two runners. A library, so that the tests link the same code. The
+# code that really moves the mouse and clicks (Win32GameInput.cpp) is not in it.
+add_library(d3hud_hud STATIC
+    src/overlay/HudRenderer.cpp src/overlay/PluginHost.cpp src/overlay/ImageStore.cpp
+    src/overlay/SalvageRunner.cpp src/overlay/CubeRunner.cpp)
+target_include_directories(d3hud_hud PUBLIC src/overlay)
+target_link_libraries(d3hud_hud PUBLIC d3hud_core d3hud_plugins imgui d3d11 windowscodecs ole32)
+
+add_executable(D3Hud.Overlay src/overlay/main.cpp src/overlay/ReaderProcess.cpp src/overlay/Win32GameInput.cpp)
+target_link_libraries(D3Hud.Overlay PRIVATE d3hud_hud dxgi dxguid dcomp)
 # Lua plugins are loaded from <exe>/plugins/<name>/
 add_custom_command(TARGET D3Hud.Overlay POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/plugins $<TARGET_FILE_DIR:D3Hud.Overlay>/plugins)
@@ -60,6 +64,7 @@ add_library(d3hud_reader STATIC
     src/reader/ActorList.cpp
     src/reader/AcdTable.cpp
     src/reader/AttribTable.cpp
+    src/reader/ItemReader.cpp
     src/reader/UiControls.cpp
     src/reader/SceneTable.cpp
     src/reader/SnoTable.cpp
@@ -90,12 +95,18 @@ add_executable(d3hud_tests src/tests/test_core.cpp src/tests/host_api_c.c)
 target_link_libraries(d3hud_tests PRIVATE d3hud_core d3hud_reader d3hud_plugins)
 target_compile_definitions(d3hud_tests PRIVATE D3HUD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
+# The overlay's code without a window, a graphics device or a real mouse.
+add_executable(d3hud_overlay_tests src/tests/test_overlay.cpp)
+target_link_libraries(d3hud_overlay_tests PRIVATE d3hud_hud)
+target_compile_definitions(d3hud_overlay_tests PRIVATE D3HUD_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
 enable_testing()
 add_test(NAME core COMMAND d3hud_tests)
+add_test(NAME overlay COMMAND d3hud_overlay_tests)
 
 # Warnings for our own code (not the vendored imgui). /permissive- = standard conformance.
 if(MSVC)
-    foreach(t d3hud_core d3hud_plugins d3hud_reader D3Hud.Overlay D3Hud.Reader d3hud_tests)
+    foreach(t d3hud_core d3hud_plugins d3hud_reader d3hud_hud D3Hud.Overlay D3Hud.Reader d3hud_tests d3hud_overlay_tests)
         target_compile_options(${t} PRIVATE /W4 /permissive- /Zc:__cplusplus)
     endforeach()
 endif()

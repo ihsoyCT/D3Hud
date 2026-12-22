@@ -110,6 +110,13 @@ constexpr uint8_t kItemFlagArmory = 16;  // a ground item that is in an Armory l
 constexpr uint8_t kActorFlagUsed = 16;  // pylon/shrine already clicked (gizmo attributes)
 constexpr uint8_t kActorFlagIllusion = 32;  // elites/bosses: a copy of another monster (Illusionist, a guardian's clone), not the real one
 
+// What an actor is shown as on the maps. A copy of an elite looks like any ordinary monster there: its marker would send the
+// player after something that is not the real one.
+inline ActorKind MapKind(const ActorSnapshot& a) {
+    const bool monster = a.kind == ActorKind::Champion || a.kind == ActorKind::Rare || a.kind == ActorKind::Minion || a.kind == ActorKind::Boss;
+    return monster && (a.itemFlags & kActorFlagIllusion) != 0 ? ActorKind::Trash : a.kind;
+}
+
 // Player-facing name of a pylon/shrine from its SNO name (rift pylons are
 // x1_LR_Shrine_*); nullptr if the actor is neither.
 inline const char* ShrineLabel(const char* sno) {

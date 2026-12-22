@@ -61,7 +61,8 @@ at any resolution). If it ever cannot, or the zoom is off, adjust it in **Settin
 - Map prediction: the walkable level layout (also unexplored parts), entrance/exit labels. Tiles the shipped table does not know (a newer game patch) are read from the game itself.
 - The same markers on the game's big TAB map.
 - An arrow on the rim to the nearest unused pylon when it is off the map, and a ring around the
-  nearest rare or champion.
+  nearest rare or champion. Copies of a monster (an Illusionist's illusions) look like ordinary monsters on both maps, so
+  only the real one stands out.
 - Every kind can be switched off, recoloured, resized, reshaped or limited by distance.
 
 **Items and drops**
@@ -97,10 +98,11 @@ at any resolution). If it ever cannot, or the zoom is off, adjust it in **Settin
 - A **Salvage** button appears under the anvil while the blacksmith's salvage tab is open;
   it works without F8.
 - You mark a **safe area** of backpack cells that are never touched. The safe area and its
-  editor are shown only at the salvage tab (can be turned off).
-- Rules: which rarities, keep every ancient / primal, keep ancient and primal versions of
-  worn items, items in an **Armory loadout** (on by default), never-salvage item types, a never-salvage list of item names (a part of the name is enough, e.g.
-  "Puzzle Ring"; names separated by `;`), a limit per run, extra delay, a confirm step.
+  editor are shown only at the salvage tab and at Kanai's Cube (can be turned off).
+- Rules: which rarities, keep ancient and primal versions of worn items, keep every primal, keep items in an
+  **Armory loadout** (these three are on by default), keep every ancient (off by default), never-salvage item types, a
+  never-salvage list of item names (a part of the name is enough, e.g. "Puzzle Ring"; names separated by `;`), a limit per
+  run, extra delay, a confirm step (the button wants a second click; on by default).
 - Uses the game's own **salvage all blue / yellow** buttons when it is safe (no protected
   item of that colour in the bag), then clicks the rest quickly, with legendary and set items
   confirmed automatically.
@@ -112,8 +114,10 @@ at any resolution). If it ever cannot, or the zoom is off, adjust it in **Settin
 - Open the cube on the **Upgrade Rare** page. A panel appears under *Transmute*. The first time it asks you to confirm
   "This is the Upgrade Rare page" (the overlay cannot read the page number, so it remembers how that page looks to it).
   After that the button *Upgrade N rare(s)* shows how many it will do (limited by your materials and the run limit).
-- Safe by default: a confirm click, a limit of 100 per run, and rares marked "keep" by the salvage rules or in an Armory
-  loadout are never used. A rare the game gives back (below level 70) is skipped from then on; three in a row stop the run.
+- Safe by default: a confirm click, a limit of 100 per run, and rares in the **safe area**, of an item type or name you never
+  salvage, or in an Armory loadout are never used. (Rares you only unticked under "rarities that may be salvaged" are used:
+  that is how you save them for the cube.) A rare the game gives back (below level 70) is skipped from then on; three in a
+  row stop the run.
 - It stops at once on Esc, moving the mouse, the game losing focus, closing the cube or the inventory, leaving the page, or
   running out of materials. Settings > Kanai's Cube has the options.
 
@@ -156,9 +160,10 @@ Small Lua scripts in the `plugins` folder add features without rebuilding the pr
   screen, and lists the same bars one under the other in a box (move it where you like, see below) with the
   monster's name inside each bar. Under a bar it shows the monster's affixes as boxes (border and
   translucent fill in the affix colour, black or white text): the plugin's page has a row for each of the 30
-  affixes with a checkbox and a colour, and the options set the text size and the fill opacity. Size, order and what to show are on
-  its settings page. The reader reads the life of those three
-  kinds only, and only once it has found their data, so a bar can appear a few seconds late.
+  affixes with a checkbox and a colour, and the options set the text size and the fill opacity. Every ticked affix is shown,
+  in several rows if they need the room. Size, order and what to show are on
+  its settings page. Copies of monsters (an Illusionist's illusions) get no bar unless you ask for it there. The reader reads
+  the life of those three kinds only, and only once it has found their data, so a bar can appear a few seconds late.
 
 - **Damage meter** (`plugins/damagemeter`) measures the damage you deal to champions, rares and bosses from how their
   life falls: current DPS, the peak, the total and duration of each fight, a prediction of how long the elites on

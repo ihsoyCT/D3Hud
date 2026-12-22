@@ -40,7 +40,9 @@ struct ItemNameInfo {
     std::string type;    // item type, e.g. "Helm", "HandXbow"
     bool inSet = false;  // set_gbid != -1 (e.g. Guardian's Jeopardy, Unhallowed Essence)
     uint8_t height = 2;  // grid cells tall (columns width, height; rings/amulets/belts/gems 1)
-    bool legendary = false;  // the internal code contains "Unique" (P1_Unique_Boots_010, x1_Unique_...): legendary and set items
+    // legendary and set items: the internal code contains "unique", in either case (P1_Unique_Boots_010 as well as
+    // P42_handXbow_norm_unique_03), or the item belongs to a set (P6_Necro_Set_1_Helm)
+    bool legendary = false;
     std::string code;    // internal code, e.g. "HoradricCacheA3Hard" (the tag on bounty bags comes from it)
 };
 
@@ -48,7 +50,7 @@ class ItemNameTable {
 public:
     [[nodiscard]] bool Load(const std::filesystem::path& path);
     const ItemNameInfo* Find(uint32_t gbid) const;
-    // the GBIDs of every legendary and set item (the Kanai's Cube list is recognised by holding only these)
+    // the GBIDs of every legendary and set item (the Kanai's Cube list is recognised by holding these)
     std::unordered_set<uint32_t> LegendaryGbids() const;
     size_t size() const { return table_.size(); }
 

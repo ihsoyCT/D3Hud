@@ -15,6 +15,8 @@ local store = d3hud.require("store")
 d3hud.setting{ key = "champion", type = "bool", default = true, label = "Champions (blue)" }
 d3hud.setting{ key = "rare", type = "bool", default = true, label = "Rares (yellow)" }
 d3hud.setting{ key = "boss", type = "bool", default = true, label = "Bosses" }
+d3hud.setting{ key = "copies", type = "bool", default = false, label = "Copies of monsters too",
+    tooltip = "An Illusionist's illusions and a guardian's clones. They are not the real monster and vanish by themselves." }
 d3hud.setting{ key = "hide_full", type = "bool", default = false, label = "Hide bars at full health" }
 d3hud.setting{ key = "hide_on_map", type = "bool", default = true, label = "Hide while the big map is open" }
 d3hud.setting{ key = "color_champion", type = "color", default = 0x5082FF, label = "Champion colour" }
@@ -114,15 +116,13 @@ local function draw_list(x0, y0, elites, tag_opts)
     if shown == 0 then return end
     local gap = 4 * ls
     local ascale = d3hud.get("affix_scale") * ls
-    local _, tagh = draw.tag_size("Ag", ascale, tag_opts)  -- one line of affix tags under a bar
-    local total = -gap
-    for i = 1, shown do total = total + h + gap + (elites[i].tags and tagh + 2 or 0) end
     local line = draw.line_height(1)
     local scale = math.max(0.5, (h - 6) / line)  -- text that fits the bar height
     local names, pct = d3hud.get("list_names"), d3hud.get("list_percent")
-    local y = y0
+    local y, widest = y0, w
     for i = 1, shown do
         local a = elites[i]
+        if i > 1 then y = y + gap end
         draw.bar(x0, y, w, h, a.hp, a.color)
         local room = w - 8
         local th = draw.line_height(scale)
@@ -135,13 +135,13 @@ local function draw_list(x0, y0, elites, tag_opts)
         if names then
             draw.shadowed(x0 + 4, y + (h - th) / 2, draw.WHITE, draw.fit(fmt.pretty(a.display_name or a.name), room, scale), scale)
         end
-        y = y + h + gap
-        if a.tags then
-            draw.tags(x0, y - gap + 2, a.tags, ascale, w, tag_opts)
-            y = y + tagh + 2
+        y = y + h
+        if a.tags then  -- in as many rows as they need: the user ticked each of them
+            local tw, th = draw.tag_rows(x0, y + 2, a.tags, ascale, w, tag_opts)
+            y, widest = y + 2 + th, math.max(widest, tw)
         end
     end
-    return w, total
+    return widest, y - y0
 end
 
 local list_data  -- what this frame's handler found for the list: { elites = ..., tag_opts = ... }, nil = nothing to list
@@ -159,7 +159,7 @@ d3hud.on("frame", function()
     if next(colour) == nil then return end
     local over, list = d3hud.get("over"), d3hud.get("list")
     if not over and not list then return end
-    local hide_full = d3hud.get("hide_full")
+    local hide_full, copies = d3hud.get("hide_full"), d3hud.get("copies")
     local show_affixes = d3hud.get("affixes_show")
     local tag_opts = { alpha = d3hud.get("affix_fill") }
 
@@ -169,7 +169,7 @@ d3hud.on("frame", function()
     local elites, listed = {}, {}
     for _, a in ipairs(d3hud.actors()) do
         local c = colour[a.kind]
-        if c and a.hp > 0 and not (hide_full and a.hp >= 0.999) then
+        if c and a.hp > 0 and (copies or not a.illusion) and not (hide_full and a.hp >= 0.999) then
             a.color = c
             a.sx, a.sy = d3hud.world_to_screen(a.x, a.y, lift)  -- nil when off the screen
             if show_affixes then a.tags = affix_tags(a) end
@@ -185,12 +185,13 @@ d3hud.on("frame", function()
         local percent = d3hud.get("percent")
         local ascale = d3hud.get("affix_scale") * os
         local centred = { alpha = tag_opts.alpha, anchor = "center" }
+        local tags_width = math.max(w, 12.5 * draw.line_height(ascale))  -- grows with the text: about three tags in a row
         for _, a in ipairs(elites) do
             if a.sx then
                 local x0, y0 = a.sx - w / 2, a.sy - h / 2
                 draw.bar(x0, y0, w, h, a.hp, a.color)
                 if percent then draw.shadowed(x0 + w + 4 * os, y0 - 2 * os, draw.WHITE, fmt.pct(a.hp), 0.8 * os) end
-                if a.tags then draw.tags(a.sx, y0 + h + 3 * os, a.tags, ascale, math.max(w, 200 * os), centred) end  -- under the bar
+                if a.tags then draw.tag_rows(a.sx, y0 + h + 3 * os, a.tags, ascale, tags_width, centred) end  -- under the bar
             end
         end
     end

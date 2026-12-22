@@ -13,6 +13,14 @@
 
 namespace d3hud {
 
+// case-insensitive
+static bool Contains(const std::string& haystack, const char* needle) {
+    std::string h = haystack, n = needle;
+    std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return h.find(n) != std::string::npos;
+}
+
 bool SnoTable::Load(const std::filesystem::path& path) {
     std::ifstream in(path);
     if (!in) return false;
@@ -56,7 +64,7 @@ bool ItemNameTable::Load(const std::filesystem::path& path) {
         const bool inSet = !setGbid.empty() && strtoul(setGbid.c_str(), nullptr, 10) != 0xFFFFFFFFul;
         const unsigned long h = height.empty() ? 2 : strtoul(height.c_str(), nullptr, 10);
         table_[static_cast<uint32_t>(strtoul(gbid.c_str(), nullptr, 10))] = {
-            name, type, inSet, static_cast<uint8_t>(h == 1 ? 1 : 2), code.find("Unique") != std::string::npos, code};
+            name, type, inSet, static_cast<uint8_t>(h == 1 ? 1 : 2), inSet || Contains(code, "unique"), code};
     }
     return !table_.empty();
 }
@@ -71,13 +79,6 @@ std::unordered_set<uint32_t> ItemNameTable::LegendaryGbids() const {
 const ItemNameInfo* ItemNameTable::Find(uint32_t gbid) const {
     auto it = table_.find(gbid);
     return it == table_.end() ? nullptr : &it->second;
-}
-
-static bool Contains(const std::string& haystack, const char* needle) {
-    std::string h = haystack, n = needle;
-    std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return h.find(n) != std::string::npos;
 }
 
 bool IsBonusDrop(const std::string& type, const std::string& name) {

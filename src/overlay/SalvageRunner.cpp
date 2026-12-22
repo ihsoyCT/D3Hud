@@ -1,39 +1,31 @@
 #include "SalvageRunner.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <format>
 
 namespace d3hud {
 
-static constexpr ULONGLONG kItemTimeoutMs = 3000;  // a clicked item must vanish within this
-static constexpr ULONGLONG kBatchTimeoutMs = 6000;  // "salvage all" must finish within this
-static constexpr ULONGLONG kFocusGraceMs = 1500;   // after Start: the game regains focus
-static constexpr ULONGLONG kBurstHoverMs = 30, kBurstPostMs = 40;    // ordinary items, burst mode
-static constexpr ULONGLONG kCarefulHoverMs = 60, kCarefulPostMs = 150;  // legendaries / burst off
-static constexpr ULONGLONG kConfirmHoverMs = 30, kConfirmPostMs = 70, kConfirmRetryMs = 150;  // the prompt's OK
-static constexpr ULONGLONG kPromptWaitMs = 900;  // a legendary click that raises no prompt
+static constexpr uint64_t kItemTimeoutMs = 3000;  // a clicked item must vanish within this
+static constexpr uint64_t kBatchTimeoutMs = 6000;  // "salvage all" must finish within this
+static constexpr uint64_t kFocusGraceMs = 1500;   // after Start: the game regains focus
+static constexpr uint64_t kBurstHoverMs = 30, kBurstPostMs = 40;    // ordinary items, burst mode
+static constexpr uint64_t kCarefulHoverMs = 60, kCarefulPostMs = 150;  // legendaries / burst off
+static constexpr uint64_t kConfirmHoverMs = 30, kConfirmPostMs = 70, kConfirmRetryMs = 150;  // the prompt's OK
+static constexpr uint64_t kPromptWaitMs = 900;  // a legendary click that raises no prompt
 static constexpr size_t kMaxInFlight = 4;
 
-void SalvageRunner::Start(HWND overlay, HWND game) {
+void SalvageRunner::Start() {
     if (Active()) return;
-    overlay_ = overlay;
-    game_ = game;
-    if (game_ == nullptr || !IsWindow(game_)) {
+    if (!input_.GameExists()) {
         status_ = "needs the game window (start the overlay with --target \"Diablo III\")";
         return;
     }
-    // click came from the overlay's ImGui: hand focus to the game (retry once -
-    // Windows sometimes refuses the first switch)
-    for (int i = 0; i < 2 && GetForegroundWindow() != game_; ++i) {
-        SetForegroundWindow(game_);
-        Sleep(50);
-    }
+    input_.FocusGame();  // the click that started us came from the overlay's ImGui
     step_ = Step::Batch;
-    startedAt_ = GetTickCount64();
+    startedAt_ = input_.NowMs();
     nextAt_ = startedAt_ + 150;
     clickPending_ = false;
-    cursor_ = {-1, -1};
+    cursor_.Reset();
     flights_.clear();
     batchIdx_ = 0;
     done_ = 0;
@@ -54,47 +46,34 @@ void SalvageRunner::Finish(const char* note) {
     status_ = std::format("done: {} item(s) salvaged{}", done_, note);
 }
 
-bool SalvageRunner::CursorMovedByUser() const {
-    if (cursor_.x < 0) return false;
-    POINT p;
-    if (!GetCursorPos(&p)) return false;
-    return std::abs(p.x - cursor_.x) > 12 || std::abs(p.y - cursor_.y) > 12;
-}
-
-void SalvageRunner::QueueClick(const UiRect& uiRect, float screenW, float screenH, ULONGLONG hoverMs,
-                               ULONGLONG postMs) {
+void SalvageRunner::QueueClick(const UiRect& uiRect, float screenW, float screenH, uint64_t hoverMs,
+                               uint64_t postMs) {
     const UiRect r = UiToScreen(uiRect, screenW, screenH);
-    POINT p{static_cast<LONG>((r.x0 + r.x1) * 0.5f), static_cast<LONG>((r.y0 + r.y1) * 0.5f)};
-    ClientToScreen(overlay_, &p);
-    SetCursorPos(p.x, p.y);
-    cursor_ = p;
+    const DesktopPoint p = input_.ToDesktop((r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f);
+    input_.MoveCursor(p);
+    cursor_.PlacedAt(p);
     clickPending_ = true;
-    clickAt_ = GetTickCount64() + hoverMs;
+    clickAt_ = input_.NowMs() + hoverMs;
     postClickMs_ = postMs;
 }
 
 void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const SalvageRules& rules) {
     if (!Active()) return;
-    const ULONGLONG now = GetTickCount64();
+    const uint64_t now = input_.NowMs();
     // --- abort conditions (checked every frame) ---
-    if (GetAsyncKeyState(VK_ESCAPE) & 0x8000) return Stop("Esc");
-    if (CursorMovedByUser()) return Stop("mouse moved");
-    if (now - startedAt_ > kFocusGraceMs && GetForegroundWindow() != game_) return Stop("game lost focus");
+    if (input_.EscPressed()) return Stop("Esc");
+    if (cursor_.MovedByUser(input_)) return Stop("mouse moved");
+    if (now - startedAt_ > kFocusGraceMs && !input_.GameHasFocus()) return Stop("game lost focus");
     if (!snap.ui.salvageOpen || !snap.ui.inventoryOpen) return Stop("salvage tab / inventory closed");
 
-    RECT client;
-    GetClientRect(overlay_, &client);
-    const float w = static_cast<float>(client.right), h = static_cast<float>(client.bottom);
+    float w = 0.f, h = 0.f;
+    input_.ViewSize(&w, &h);
 
     if (clickPending_) {
         if (now < clickAt_) return;
-        INPUT in[2] = {};
-        in[0].type = in[1].type = INPUT_MOUSE;
-        in[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-        in[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
-        SendInput(2, in, sizeof(INPUT));
+        input_.Click(false);
         clickPending_ = false;
-        nextAt_ = now + postClickMs_ + static_cast<ULONGLONG>(rules.extraDelayMs);  // let the game see the click
+        nextAt_ = now + postClickMs_ + static_cast<uint64_t>(rules.extraDelayMs);  // let the game see the click
         return;
     }
     if (now < nextAt_) return;
@@ -222,7 +201,7 @@ void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const 
         }
         case Step::WaitGone:
             if (flights_.empty()) {
-                nextAt_ = now + 60 + static_cast<ULONGLONG>(rules.extraDelayMs);
+                nextAt_ = now + 60 + static_cast<uint64_t>(rules.extraDelayMs);
                 step_ = Step::NextItem;
             }
             break;

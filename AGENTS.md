@@ -18,13 +18,16 @@ A Diablo III HUD for Windows x64, C++23, CMake + Visual Studio 2022.
 
 ```
 src/core      Snapshot.h (frozen ABI), SharedRing, ReplayIO, SceneGen, Salvage.h, ItemSearch.h, Settings.h, Wallet.h (gold, blood shards, materials), CubeCraft.h (Kanai's Cube automation: rules, candidates, page check), PlayerData.h + PlayerStats.h (the character's numbers, equipped skills, reader health), Effects.h (buffs/cooldowns,
-              game clock estimate, power names), Boxes.h (placement of plugin boxes), PluginAssets.h (what a plugin may load);
+              game clock estimate, power names), Boxes.h (placement of plugin boxes), PluginAssets.h (what a plugin may load),
+              InventoryPace.h (when the reader reads the items again);
               all pure and unit-tested. HostApi.h (the plain-C plugin API)
 src/plugins   LuaPlugin (sandboxed Lua + host API binding), PluginSettings (no UI, unit-tested)
-src/reader    Process, AobScanner, ActorList, AcdTable, AttribTable, UiControls, SceneTable, SnoTable, BasesCache, main.cpp
+src/reader    Process, AobScanner, ActorList, AcdTable, AttribTable, ItemReader (one item from its attributes), UiControls, SceneTable, SnoTable, BasesCache, main.cpp
 src/overlay   main.cpp (window, loop, hotkeys), HudRenderer.{h,cpp} (all drawing, settings, panels, plugin boxes), PluginHost (host
-              API on ImGui), ImageStore (PNG to texture), SalvageRunner and CubeRunner (real mouse clicks), ReaderProcess (launches the reader)
-src/tests     test_core.cpp (CHECK macro; run via ctest)
+              API on ImGui), ImageStore (PNG to texture), SalvageRunner and CubeRunner (work the game with the mouse), GameInput.h (what they
+              need from Windows, an interface) and Win32GameInput (the real mouse behind it), ReaderProcess (launches the reader)
+src/tests     test_core.cpp (core, reader, plugins), test_overlay.cpp (the runners against a fake game, the HUD drawn without a window);
+              CHECK macro in Check.h; run via ctest
 analysis      shipped data tables (*.tsv, scene_cells.bin) + notes (ENGINE_MINING.md: how structures were found)
 tools         Python scripts that produced those tables (not needed at runtime)
 third_party   vendored Dear ImGui
@@ -69,7 +72,9 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
    `--elites-log [--radius R] [--seconds N] [--interval S] [--elites-all]`: one row per monster and second with its
    whole attribute group and raw records in `dumps/elites_<time>.tsv`, to compare offline.
 5. **Pure logic goes in `src/core`** with a test in `src/tests/test_core.cpp`
-   (examples: salvage rules, item search, rift progress/timer math).
+   (examples: salvage rules, item search, rift progress/timer math). What only shows in the HUD itself (a page that saves, a
+   panel, a marker) is tested in `src/tests/test_overlay.cpp`: `HudTest` draws the real `HudRenderer` without a window, `FakeGame`
+   answers the runners' clicks.
 6. **The overlay window is `WS_EX_NOACTIVATE` and click-through** by default. Clickable regions are
    registered with `HudOptions::AddHot` (the owner lifts click-through while the cursor is inside).
    Text fields work only because `main.cpp` hands the keyboard focus to the overlay while
@@ -92,7 +97,11 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
    `test_core.cpp`. `HostApi.h` must keep compiling as C (`host_api_c.c`).
 11. **Lua is compiled as C++** (CMakeLists.txt): its errors are then C++ exceptions and the destructors of our bindings
    run. As C it uses longjmp, which skips them and crashed when an error passed through a binding that owned a
-   `std::string`. Do not switch it back, and include the Lua headers without `extern "C"`.
+   `std::string`. Do not switch it back, and include the Lua headers without `extern "C"`. An error outside of a protected
+   call ends the whole program, and almost everything can raise one (a new table or string when the plugin's memory is used
+   up): in `LuaPlugin` touch the Lua state only inside a `lua_pcall`, apart from pushing C functions, light userdata and numbers.
+   What hands the host a pointer into the plugin (events, pages, panels, boxes) goes through `TellHost`: the host hears of it
+   only when `main.lua` has run to its end, because a plugin that fails while loading is deleted.
 12. **Plugin libraries** (`plugins/lib`, `d3hud.require`) are part of the plugin API and the standard way to draw
    (`draw`): new plugins use them instead of their own helpers. A change to what a library function does needs an
    API version bump. Libraries have tests in `test_core.cpp` (`TestLuaLibraries`).
@@ -109,7 +118,8 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
 ## Safety boundaries (do not weaken without asking)
 
 - The reader only reads memory. The only code that sends input is `SalvageRunner` and `CubeRunner` (the user
-  allowed the cube automation on 2026-11-13), and each must keep its abort conditions: `SalvageRunner` (Esc, mouse moved,
+  allowed the cube automation on 2026-11-13), both through `Win32GameInput`, which nothing else may use, and each must keep
+  its abort conditions (`test_overlay.cpp` checks them): `SalvageRunner` (Esc, mouse moved,
   game lost focus, salvage tab closed, item did not vanish); `CubeRunner` (Esc, mouse moved, game lost focus, cube /
   recipe dialog / inventory closed, recipe page not the one the user taught it, materials out, run limit, a page flip that
   does not return, three refused items in a row). Do not add other input injection or any automation that plays the game.
@@ -121,6 +131,8 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
   "junk" is honoured only for items the built-in rules already allow (enforced in C++, not in the plugin).
 - Salvage rules are conservative: unknown items are never destroyed, and the game's "salvage all"
   buttons are used only when every item of that quality is allowed (`CanSalvageAllOfQuality`).
+- What the user puts out of reach (safe area, item types and names never to salvage) is out of reach for the anvil and for the
+  cube: both ask `IsOffLimits` (Salvage.h), and so must anything else that would destroy items.
 
 ## Style and process
 

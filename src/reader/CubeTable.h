@@ -1,5 +1,5 @@
 // Finds Kanai's Cube data in the game's memory (see core/Cube.h) and reads the four active powers. The list of extracted
-// items is found by shape - 512 dwords holding only legendary GBIDs, then their count - and its address is kept; the
+// items is found by shape - 512 dwords holding legendary GBIDs, then their count - and its address is kept; the
 // active powers sit at a fixed distance before it. Every read checks the shape again, so a moved or freed list is
 // noticed and searched for again.
 #pragma once

@@ -36,6 +36,7 @@ struct PluginScope {
 };
 
 constexpr size_t kMaxScriptBytes = 1u << 20;
+constexpr size_t kManifestMemory = 1u << 20;  // Lua heap for plugin.lua
 
 bool ReadScript(const std::filesystem::path& path, std::string& out) {
     File f = OpenFile(path, L"rb");
@@ -561,8 +562,32 @@ struct LuaBinding {
         lua_rawseti(L, -2, static_cast<lua_Integer>(lua_rawlen(L, -2)) + 1);
         if (std::find(p->subscribed_.begin(), p->subscribed_.end(), type) == p->subscribed_.end()) {
             p->subscribed_.push_back(type);
-            p->host_.subscribe(type, &LuaPlugin::EventTrampoline, p);
+            (void)p->TellHost(name, [p, type] {
+                p->host_.subscribe(type, &LuaPlugin::EventTrampoline, p);
+                return true;  // cannot be refused
+            });
         }
+        return 0;
+    }
+
+    // One call of one event handler; runs protected, because building the event's table needs memory.
+    struct EventCall {
+        LuaPlugin* plugin;
+        const d3h_event* ev;
+        lua_Integer handler;
+    };
+    static int CallHandler(lua_State* L) {
+        const EventCall& c = *static_cast<const EventCall*>(lua_touserdata(L, 1));
+        lua_rawgeti(L, LUA_REGISTRYINDEX, c.plugin->handlersRef_);
+        lua_rawgeti(L, -1, c.ev->type);
+        lua_rawgeti(L, -1, c.handler);
+        lua_createtable(L, 0, 4);
+        for (const EventName& e : kEvents)
+            if (e.type == c.ev->type) SetStr(L, "type", e.name);
+        SetNum(L, "index", c.ev->index >= 0 ? c.ev->index + 1 : 0);
+        SetNum(L, "value", static_cast<double>(c.ev->value));
+        if (c.ev->text != nullptr) SetStr(L, "text", c.ev->text);
+        lua_call(L, 1, 0);
         return 0;
     }
 
@@ -677,21 +702,30 @@ struct LuaBinding {
         if (id == nullptr || title == nullptr) return luaL_error(L, "page needs id and title");
         lua_getfield(L, 1, "draw");
         if (!lua_isfunction(L, -1)) return luaL_error(L, "page '%s' needs a draw function", id);
-        auto ctx = std::make_unique<LuaPlugin::PageCtx>();
-        ctx->plugin = p;
-        ctx->ref = luaL_ref(L, LUA_REGISTRYINDEX);  // pops the function
         d3h_page_desc d{};
         d.size = sizeof(d);
-        d.id = id;
-        d.title = title;
-        d.group = StrField(L, 1, "group");
-        if (d.group == nullptr) d.group = "Plugins";
+        const char* group = StrField(L, 1, "group");
         d.order = static_cast<int32_t>(NumField(L, 1, "order", 1000));
         d.draw = &LuaPlugin::PageTrampoline;
-        d.user = ctx.get();
-        if (!p->host_.register_page(&d)) return luaL_error(L, "page '%s' was rejected by the host", id);
-        p->pages_.push_back(std::move(ctx));
+        d.user = KeepDrawFunction(L, p);
+        // the strings are copied: Lua's own may be gone when the host is told
+        const auto call = [p, d, id = std::string(id), title = std::string(title), group = std::string(group != nullptr ? group : "Plugins")]() mutable {
+            d.id = id.c_str();
+            d.title = title.c_str();
+            d.group = group.c_str();
+            return p->host_.register_page(&d) != 0;
+        };
+        if (!p->TellHost(std::format("page '{}'", id), call)) return luaL_error(L, "page '%s' was rejected by the host", id);
         return 0;
+    }
+
+    // The draw function on top of the stack (popped), as the context the host hands back to a trampoline.
+    static LuaPlugin::PageCtx* KeepDrawFunction(lua_State* L, LuaPlugin* p) {
+        auto ctx = std::make_unique<LuaPlugin::PageCtx>();
+        ctx->plugin = p;
+        ctx->ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        p->pages_.push_back(std::move(ctx));
+        return p->pages_.back().get();
     }
 
     // d3hud.panel{ id=, title=, width=, height=, draw=function(ui) ... end }: a dock panel (hover peek, pin, drag)
@@ -703,19 +737,18 @@ struct LuaBinding {
         if (id == nullptr || title == nullptr) return luaL_error(L, "panel needs id and title");
         lua_getfield(L, 1, "draw");
         if (!lua_isfunction(L, -1)) return luaL_error(L, "panel '%s' needs a draw function", id);
-        auto ctx = std::make_unique<LuaPlugin::PageCtx>();
-        ctx->plugin = p;
-        ctx->ref = luaL_ref(L, LUA_REGISTRYINDEX);
         d3h_panel_desc d{};
         d.size = sizeof(d);
-        d.id = id;
-        d.title = title;
         d.draw = &LuaPlugin::PageTrampoline;  // a panel draws like a page: draw(ui)
-        d.user = ctx.get();
+        d.user = KeepDrawFunction(L, p);
         d.default_w = static_cast<float>(NumField(L, 1, "width", 0));
         d.default_h = static_cast<float>(NumField(L, 1, "height", 0));
-        if (!p->host_.register_panel(&d)) return luaL_error(L, "panel '%s' was rejected by the host", id);
-        p->pages_.push_back(std::move(ctx));
+        const auto call = [p, d, id = std::string(id), title = std::string(title)]() mutable {
+            d.id = id.c_str();
+            d.title = title.c_str();
+            return p->host_.register_panel(&d) != 0;
+        };
+        if (!p->TellHost(std::format("panel '{}'", id), call)) return luaL_error(L, "panel '%s' was rejected by the host", id);
         return 0;
     }
 
@@ -731,15 +764,10 @@ struct LuaBinding {
         if (id == nullptr || title == nullptr) return luaL_error(L, "box needs id and title");
         lua_getfield(L, 1, "draw");
         if (!lua_isfunction(L, -1)) return luaL_error(L, "box '%s' needs a draw function", id);
-        auto ctx = std::make_unique<LuaPlugin::PageCtx>();
-        ctx->plugin = p;
-        ctx->ref = luaL_ref(L, LUA_REGISTRYINDEX);
         d3h_box_desc d{};
         d.size = sizeof(d);
-        d.id = id;
-        d.title = title;
         d.draw = &LuaPlugin::BoxTrampoline;
-        d.user = ctx.get();
+        d.user = KeepDrawFunction(L, p);
         d.default_x = static_cast<float>(std::clamp(NumField(L, 1, "x", 0.4), 0.0, 1.0));
         d.default_y = static_cast<float>(std::clamp(NumField(L, 1, "y", 0.3), 0.0, 1.0));
         // the suggested look: fill / border are 0xRRGGBB with an opacity 0..255 (like the colour settings and the draw library)
@@ -762,8 +790,12 @@ struct LuaBinding {
             d.border = argb("border", "border_alpha", 160);
         }
         d.padding = static_cast<float>(NumField(L, 1, "padding", 0));
-        if (!p->host_.register_box(&d)) return luaL_error(L, "box '%s' was rejected by the host", id);
-        p->pages_.push_back(std::move(ctx));
+        const auto call = [p, d, id = std::string(id), title = std::string(title)]() mutable {
+            d.id = id.c_str();
+            d.title = title.c_str();
+            return p->host_.register_box(&d) != 0;
+        };
+        if (!p->TellHost(std::format("box '{}'", id), call)) return luaL_error(L, "box '%s' was rejected by the host", id);
         return 0;
     }
 
@@ -917,6 +949,20 @@ void LuaPlugin::Fail(const std::string& msg) {
     host_.log(D3H_LOG_ERROR, line.c_str());
 }
 
+bool LuaPlugin::TellHost(std::string what, std::function<bool()> call) {
+    if (loaded_) return call();
+    waiting_.emplace_back(std::move(what), std::move(call));
+    return true;
+}
+
+// The error on top of the stack as text, without lua_tostring for anything but a string: turning a number into one needs
+// Lua memory, and there may be none left.
+static std::string ErrorText(lua_State* L) {
+    if (lua_type(L, -1) == LUA_TSTRING) return lua_tostring(L, -1);
+    if (lua_type(L, -1) == LUA_TNUMBER) return std::format("{}", lua_tonumber(L, -1));
+    return "(error object)";
+}
+
 void LuaPlugin::EndFrame(std::chrono::steady_clock::time_point now) {
     if (windowFrames_ == 0) windowStart_ = now;
     windowUs_ += accumUs_;
@@ -942,7 +988,7 @@ bool LuaPlugin::Run(int nargs, int nresults) {
     accumUs_ += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
     ++accumCalls_;
     if (rc == LUA_OK) return true;
-    Fail(lua_isstring(L_, -1) ? lua_tostring(L_, -1) : "(error object)");
+    Fail(ErrorText(L_));
     lua_pop(L_, 1);
     return false;
 }
@@ -965,13 +1011,9 @@ void LuaPlugin::OnEvent(const d3h_event& ev) {
     }
     const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L_, -1));
     for (lua_Integer i = 1; i <= n && !disabled(); ++i) {
-        lua_rawgeti(L_, -1, i);
-        lua_createtable(L_, 0, 4);
-        for (const EventName& e : kEvents)
-            if (e.type == ev.type) LuaBinding::SetStr(L_, "type", e.name);
-        LuaBinding::SetNum(L_, "index", ev.index >= 0 ? ev.index + 1 : 0);
-        LuaBinding::SetNum(L_, "value", static_cast<double>(ev.value));
-        if (ev.text != nullptr) LuaBinding::SetStr(L_, "text", ev.text);
+        LuaBinding::EventCall call{this, &ev, i};
+        lua_pushcfunction(L_, LuaBinding::CallHandler);
+        lua_pushlightuserdata(L_, &call);
         (void)Run(1, 0);  // the error is counted and logged inside
     }
     lua_pop(L_, 2);
@@ -1059,11 +1101,14 @@ std::unique_ptr<LuaPlugin> LuaPlugin::Load(const std::filesystem::path& dir, con
         }
         lua_newtable(L);
         lua_setupvalue(L, -2, 1);
+        // it gets little memory, so that there is plenty for what we set up after it, outside of protected calls
+        p->heap_->limit = p->heap_->used + kManifestMemory;
         lua_sethook(L, BudgetHook, LUA_MASKCOUNT, kInstructionBudget);
         const int rc = lua_pcall(L, 0, 1, 0);
         lua_sethook(L, nullptr, 0, 0);
+        p->heap_->limit = kMemoryLimit;
         if (rc != LUA_OK || !lua_istable(L, -1)) {
-            error = rc != LUA_OK && lua_isstring(L, -1) ? lua_tostring(L, -1) : "plugin.lua must return a table";
+            error = rc != LUA_OK ? ErrorText(L) : "plugin.lua must return a table";
             return nullptr;
         }
         const char* name = LuaBinding::StrField(L, -1, "name");
@@ -1210,6 +1255,12 @@ std::unique_ptr<LuaPlugin> LuaPlugin::Load(const std::filesystem::path& dir, con
     p->errors_ = 0;
     p->accumUs_ = 0;  // loading is not per-frame cost
     p->accumCalls_ = 0;
+    // It stays: now the host learns what main.lua registered.
+    p->loaded_ = true;
+    const PluginScope scope(&p->manifest_.name);  // the host files it under the plugin's name
+    for (const auto& [what, call] : p->waiting_)
+        if (!call()) p->Fail(what + " was rejected by the host");
+    p->waiting_.clear();
     return p;
 }
 

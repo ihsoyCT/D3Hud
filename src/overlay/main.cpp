@@ -27,6 +27,7 @@
 #include "ReaderProcess.h"
 #include "CubeRunner.h"
 #include "SalvageRunner.h"
+#include "Win32GameInput.h"
 #include "SharedRing.h"
 #include "SnapshotInterp.h"
 
@@ -438,9 +439,10 @@ int main(int argc, char** argv) {
     opts.showPanels = g_showPanels;
     ReaderProcess reader;  // Info panel "Start reader" (live mode); ends with the overlay
     ReaderStatus readerStatus;
-    SalvageRunner salvageRunner;  // auto salvage (live mode): real clicks into the game
+    Win32GameInput gameInput;  // the real mouse, for the two runners only
+    SalvageRunner salvageRunner(gameInput);  // auto salvage (live mode): real clicks into the game
     SalvageStatus salvageStatus;
-    CubeRunner cubeRunner;  // Kanai's Cube: upgrades rares with real clicks into the game
+    CubeRunner cubeRunner(gameInput);  // Kanai's Cube: upgrades rares with real clicks into the game
     CubeStatus cubeStatus;
     bool ringOpen = false;
     ULONGLONG ringTryAt = 0;
@@ -645,7 +647,7 @@ int main(int argc, char** argv) {
             salvageRunner.Tick(snap, renderer.safeArea(), renderer.salvageRules());
             salvageStatus.running = salvageRunner.Active();
             salvageStatus.status = salvageRunner.status().c_str();
-            cubeRunner.Tick(snap, renderer.cubeRules());
+            cubeRunner.Tick(snap, {renderer.cubeRules(), renderer.safeArea(), renderer.salvageRules()});
             cubeStatus.running = cubeRunner.Active();
             cubeStatus.status = cubeRunner.status().c_str();
             cubeStatus.rejected = &cubeRunner.rejected();
@@ -679,14 +681,16 @@ int main(int argc, char** argv) {
             // clicks must reach the game: back to click-through first
             g_hotButton = false;
             if (!g_clickThrough) SetClickThrough(g_hwnd, true);
-            salvageRunner.Start(g_hwnd, g_targetHwnd);
+            gameInput.SetWindows(g_hwnd, g_targetHwnd);
+            salvageRunner.Start();
         }
         salvageStatus.startClicked = salvageStatus.stopClicked = false;
         if (cubeStatus.stopClicked) cubeRunner.Stop("stopped by user");
         if (cubeStatus.startClicked) {
             g_hotButton = false;  // clicks must reach the game: back to click-through first
             if (!g_clickThrough) SetClickThrough(g_hwnd, true);
-            cubeRunner.Start(g_hwnd, g_targetHwnd);
+            gameInput.SetWindows(g_hwnd, g_targetHwnd);
+            cubeRunner.Start();
         }
         cubeStatus.startClicked = cubeStatus.stopClicked = false;
         {

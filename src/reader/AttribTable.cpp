@@ -95,6 +95,28 @@ AttribTable::Result AttribTable::Get(const Process& proc, uint32_t groupId, uint
     return Result::Unresolved;
 }
 
+bool AttribTable::HasEntries(const Process& proc, uint32_t groupId) const {
+    const uint64_t off = static_cast<uint64_t>(groupId & 0xFFFF) * kAttribGroupStride;
+    for (uint64_t base : GetBases()) {
+        uint8_t hdr[0x1C];
+        if (!proc.Read(base + off, hdr, sizeof(hdr))) continue;
+        uint32_t id, mask;
+        memcpy(&id, hdr, 4);
+        memcpy(&mask, hdr + 0x18, 4);
+        if (id != groupId || !IsMask(mask)) continue;
+        std::vector<uint64_t> buckets(static_cast<size_t>(mask) + 1);
+        if (!proc.Read(base + off + kAttribBucketsOffset, buckets.data(), buckets.size() * 8)) continue;
+        for (uint32_t i = 0; i <= mask; ++i) {
+            uint8_t e[16];
+            if (buckets[i] == 0 || !proc.Read(buckets[i], e, sizeof(e))) continue;
+            uint32_t key;
+            memcpy(&key, e + 8, 4);
+            if (AttribBucket(key, mask) == i) return true;  // an entry sits where its key says; leftovers do not
+        }
+    }
+    return false;
+}
+
 // Appends every entry of the hash map at `map`: u32 bucket mask at +0, u64 pointer to the buckets at +0x10.
 static bool WalkMap(const Process& proc, uint64_t map, std::vector<AttribEntry>* out) {
     uint32_t mask;

@@ -44,8 +44,8 @@ struct SalvageRules {
     bool protectArmory = true;
     // Which rarities may be salvaged: bit per ItemRarity (Common..Set). Default: all.
     uint32_t rarityMask = 0x1F;
-    bool keepAncient = false;  // never salvage an ancient (or primal) item
-    bool keepPrimal = false;   // never salvage a primal item
+    bool keepAncient = false;  // never salvage an ancient (or primal) item, worn or not
+    bool keepPrimal = true;    // never salvage a primal item: too rare to lose to a setting nobody looked at
     uint32_t neverFamilies = 0;  // bit per GearFamily: item types that are never salvaged
     // Items that are never salvaged, by name: entries separated by ';', each matched as a case-insensitive part of the
     // item's display name ("puzzle ring" keeps every Puzzle Ring). For single items the families cannot tell apart.
@@ -145,18 +145,23 @@ inline bool IsEquippedUpgrade(const ItemSnapshot& it, const ItemSnapshot* items,
     return false;
 }
 
+// Items the user has put out of reach, whatever would destroy them (the anvil or Kanai's Cube): in the safe area, or of a
+// type or name on the "never" lists. Also everything that is not known to be a piece of gear.
+inline bool IsOffLimits(const ItemSnapshot& it, const SafeArea& safe, const SalvageRules& rules) {
+    if (!IsGearType(it.typeName) || InSafeArea(safe, it)) return true;
+    if ((rules.neverFamilies >> GearFamily(it.typeName)) & 1) return true;
+    return NameInList(rules.neverNames, it.name);
+}
+
 inline bool IsSalvageCandidate(const ItemSnapshot& it, const SafeArea& safe, const SalvageRules& rules,
                                const ItemSnapshot* items, uint16_t itemCount) {
     if (it.location != kItemLocationBackpack) return false;
     if (it.rarity == ItemRarity::Unknown || it.bonus) return false;  // never destroy the unknown
-    if (!IsGearType(it.typeName)) return false;
-    if (InSafeArea(safe, it)) return false;
+    if (IsOffLimits(it, safe, rules)) return false;
     const int rarity = static_cast<int>(it.rarity);
     if (rarity < 0 || rarity > 4 || ((rules.rarityMask >> rarity) & 1) == 0) return false;
     if (rules.keepPrimal && it.primal) return false;
     if (rules.keepAncient && (it.ancient || it.primal)) return false;
-    if ((rules.neverFamilies >> GearFamily(it.typeName)) & 1) return false;
-    if (NameInList(rules.neverNames, it.name)) return false;
     if (rules.protectEquippedAncients && IsEquippedUpgrade(it, items, itemCount)) return false;
     if (rules.protectArmory && it.armory) return false;
     return true;  // identified or not: type and ancient rank are revealed
