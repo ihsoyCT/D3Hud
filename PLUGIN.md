@@ -109,7 +109,8 @@ as an array; `actor(i)` returns one or `nil`. Each has:
 | `rarity` | ground items: 0 common, 1 magic, 2 rare, 3 legendary, 4 set, 5 unknown |
 | `ancient`, `primal`, `bonus`, `unidentified` | ground items: booleans |
 | `used` | pylons and shrines: already clicked |
-| `flags` | the raw bits: 1 ancient, 2 primal, 4 bonus, 8 unidentified, 16 used |
+| `flags` | the raw bits: 1 ancient, 2 primal, 4 bonus, 8 unidentified, 16 used, 32 illusion |
+| `illusion` | elites and bosses: true for a copy of another monster (an Illusionist's illusions, a guardian's clones): not the real one, its life is no target and it vanishes with whatever it has left (API 12) |
 
 Dead monsters are not in the list. `actors()` copies every actor into a table: call it **once per frame** and keep the result.
 
@@ -137,6 +138,13 @@ while the reader has not found them (no character in the world yet). Keys: `gold
 `arcane_dust`, `veiled_crystal`, `deaths_breath`, `forgotten_soul`, `khanduran_rune`, `caldeum_nightshade`,
 `arreat_war_tapestry`, `corrupted_angel_flesh`, `westmarch_holy_water`, `primordial_ashes`, `greater_rift_keystone` and the Hellfire materials `vial_of_putridness`, `idol_of_terror`, `heart_of_fright`, `leorics_regret` (which of the first three is which is a guess: all three read 1). The numbers are read about twice a
 second. Gem stacks in the backpack are not part of it (they are item stacks).
+
+### Kanai's Cube: `d3hud.cube()` (API 13)
+
+The powers that are active in the cube right now: `{ weapon, armor, jewelry, universal, count }`. The first four are item names
+(`"In-geom"`; the key is absent for an empty slot, and a name the host does not know reads `"Item 508DE899"`), `count` is how
+many slots are filled. `nil` while the reader has not found the cube data: it finds them by the list of extracted items that
+sits right behind them, so a character that has never extracted anything has no data. Read about once a second.
 
 ### Player: `d3hud.player()` (API 7)
 
@@ -299,7 +307,7 @@ d3hud.box{
 Both draw with the same small set of widgets and are called only while they are on screen.
 
 - `d3hud.panel{ id, title, width, height, draw = function(ui) ... end }` is a **dock panel**: a tab in the dock, expanding when
-  hovered, pinned with F8 + click, draggable. `width` and `height` greater than 0 make it resizable. The host remembers its
+  hovered, pinned with Ctrl + click (the key is a user setting), draggable. `width` and `height` greater than 0 make it resizable. The host remembers its
   place and offers *show in dock*, *keep open* and *reset position* on the plugin's page. Every panel also gets a row in Settings > Hotkeys ("Toggle panel: ...", unbound until the user picks a key) that pins or unpins it; the plugin does nothing for this. Boxes (`d3hud.box`) are drawn below the panels and settings windows.
 - `d3hud.page{ id, title, group, order, draw = function(ui) ... end }` is a **page of the Settings window** for what the schema of
   [settings](#settings) cannot express. The plugin's *first* page also shows its options, its dock panel controls and its box
@@ -367,10 +375,14 @@ plugins should use them instead of their own helpers.
 | `draw.shadowed(x, y, argb, text, scale)` | text with a black drop shadow |
 | `draw.fit(text, maxw, scale)` | text cut with `..` to fit |
 | `draw.contrast(rgb, alpha)`, `draw.luminance(rgb)`, `draw.argb(rgb, alpha)` | colour helpers |
+| `draw.line_height(scale)` | the height of one line of text |
+| `draw.inventory_shown(key)` | true while the plugin's bool setting `key` is on and the inventory is open (for a box that belongs next to the inventory) |
 | `draw.WHITE`, `draw.BLACK`, `draw.PANEL`, `draw.TAG_FILL` | constants (`PANEL` is the dark box behind a list) |
 
 **`fmt`**: `fmt.hms(seconds)` ("1:02:05"), `fmt.big(n)` (1234567 gives "1.23M"), `fmt.dur(seconds)` (3.14 gives "3.1s", 75 gives
-"1:15"), `fmt.pct(0.43)` ("43%"), `fmt.pretty("x1_Fallen_Champion")` ("Fallen Champion").
+"1:15"), `fmt.pct(0.43)` ("43%"), `fmt.pretty("x1_Fallen_Champion")` ("Fallen Champion"), `fmt.grouped(1234567)` ("1,234,567": the
+exact number), `fmt.clock(75.4)` ("1:15": a clock, rounded to the second), `fmt.trim(text)`, and `fmt.split_list(text [, {sep, lower,
+unique}])` for a list the user typed into a setting (`"a, b ,,c"` gives `{"a", "b", "c"}`: trimmed, empty entries left out).
 
 **`store`**: `store.pack_list(list [, sep])`, `store.unpack_list(text [, sep])`, `store.pack_map(map [, {sep, format}])`,
 `store.unpack_map(text [, {sep, number}])`. For packing a small table into the text of a hidden string setting; names must not
@@ -423,6 +435,8 @@ friendlier names.
 | 9 | `player().deaths` |
 | 10 | `d3hud.passives()`, `frame().passive_count` |
 | 11 | `actor.display_name` |
+| 12 | `actor.illusion` (flag 32): copies of monsters |
+| 13 | `d3hud.cube()`: the powers active in Kanai's Cube |
 
 Changing the interface means: the new entry in `HostApi.h` (at the end, a new version number), its implementation in
 `src/overlay/PluginHost.cpp`, the Lua binding in `src/plugins/LuaPlugin.cpp` (registered only when the host has the function), a

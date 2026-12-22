@@ -17,13 +17,13 @@ A Diablo III HUD for Windows x64, C++23, CMake + Visual Studio 2022.
 ## Layout
 
 ```
-src/core      Snapshot.h (frozen ABI), SharedRing, ReplayIO, SceneGen, Salvage.h, ItemSearch.h, Settings.h, Wallet.h (gold, blood shards, materials), PlayerData.h + PlayerStats.h (the character's numbers, equipped skills, reader health), Effects.h (buffs/cooldowns,
+src/core      Snapshot.h (frozen ABI), SharedRing, ReplayIO, SceneGen, Salvage.h, ItemSearch.h, Settings.h, Wallet.h (gold, blood shards, materials), CubeCraft.h (Kanai's Cube automation: rules, candidates, page check), PlayerData.h + PlayerStats.h (the character's numbers, equipped skills, reader health), Effects.h (buffs/cooldowns,
               game clock estimate, power names), Boxes.h (placement of plugin boxes), PluginAssets.h (what a plugin may load);
               all pure and unit-tested. HostApi.h (the plain-C plugin API)
 src/plugins   LuaPlugin (sandboxed Lua + host API binding), PluginSettings (no UI, unit-tested)
 src/reader    Process, AobScanner, ActorList, AcdTable, AttribTable, UiControls, SceneTable, SnoTable, BasesCache, main.cpp
 src/overlay   main.cpp (window, loop, hotkeys), HudRenderer.{h,cpp} (all drawing, settings, panels, plugin boxes), PluginHost (host
-              API on ImGui), ImageStore (PNG to texture), SalvageRunner (real mouse clicks), ReaderProcess (launches the reader)
+              API on ImGui), ImageStore (PNG to texture), SalvageRunner and CubeRunner (real mouse clicks), ReaderProcess (launches the reader)
 src/tests     test_core.cpp (CHECK macro; run via ctest)
 analysis      shipped data tables (*.tsv, scene_cells.bin) + notes (ENGINE_MINING.md: how structures were found)
 tools         Python scripts that produced those tables (not needed at runtime)
@@ -65,7 +65,9 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
    controls and `--ui-watch <text> --seconds N` while playing to see which fields change. Measure first,
    then code; write what you found into `analysis/ENGINE_MINING.md`. Prefer reading UI geometry/values
    over new memory scans. The player's own attributes (buffs, cooldowns) are watched with `--player-attrs`, and effects on the ground (the actors the map
-   drops) with `--nearby`.
+   drops) with `--nearby`. Monsters (elites, their minions, copies such as Illusionist clones) are recorded with
+   `--elites-log [--radius R] [--seconds N] [--interval S] [--elites-all]`: one row per monster and second with its
+   whole attribute group and raw records in `dumps/elites_<time>.tsv`, to compare offline.
 5. **Pure logic goes in `src/core`** with a test in `src/tests/test_core.cpp`
    (examples: salvage rules, item search, rift progress/timer math).
 6. **The overlay window is `WS_EX_NOACTIVATE` and click-through** by default. Clickable regions are
@@ -106,9 +108,15 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
 
 ## Safety boundaries (do not weaken without asking)
 
-- The reader only reads memory. The only code that sends input is `SalvageRunner`, and it must keep
-  its abort conditions (Esc, mouse moved, game lost focus, salvage tab closed, item did not vanish).
-  Do not add other input injection or any automation that plays the game.
+- The reader only reads memory. The only code that sends input is `SalvageRunner` and `CubeRunner` (the user
+  allowed the cube automation on 2026-11-13), and each must keep its abort conditions: `SalvageRunner` (Esc, mouse moved,
+  game lost focus, salvage tab closed, item did not vanish); `CubeRunner` (Esc, mouse moved, game lost focus, cube /
+  recipe dialog / inventory closed, recipe page not the one the user taught it, materials out, run limit, a page flip that
+  does not return, three refused items in a row). Do not add other input injection or any automation that plays the game.
+- `CubeRunner` only does the Upgrade Rare recipe, on the page the user taught it (`CubeRules::upgradeSig`: the page number
+  is text, so the page is told by 8 bytes of the control, see `analysis/ENGINE_MINING.md`). A further recipe (reforge a
+  legendary, convert materials) needs its own learned page and its own candidate rules in `CubeCraft.h`, with tests; reforge
+  and convert destroy items too, so ask first.
 - Plugins cannot weaken the salvage rules: a plugin verdict may only make a decision more conservative, and
   "junk" is honoured only for items the built-in rules already allow (enforced in C++, not in the plugin).
 - Salvage rules are conservative: unknown items are never destroyed, and the game's "salvage all"

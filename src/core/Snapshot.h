@@ -9,12 +9,13 @@
 #include <cstring>
 #include <type_traits>
 
+#include "Cube.h"
 #include "PlayerData.h"
 #include "Wallet.h"
 
 namespace d3hud {
 
-constexpr uint32_t kSnapshotVersion = 18;  // 18: ActorSnapshot::rarePrefix/rareSuffix; 17: permanent powers (passives); 16: ItemSnapshot::stack; 15: player stats, equipped skills, reader health; 14: wallet (gold, blood shards, materials); 13: effects (buffs and cooldowns of the player) + gameTick; 2: kMaxItems 256, item height, UiLayout; 3: big map; 4: scenes; 5: salvage UI; 6: rift progress; 7: stash tab/page rects; 8: which stash buttons exist; 9: salvage-all buttons; 10: greater rift timer; 11: the game's minimap rect; 12: ActorSnapshot::affixMask
+constexpr uint32_t kSnapshotVersion = 21;  // 21: UiLayout cube dialog controls (cubeOpen .. cubePagePrev); 20: WorldSnapshot::cube (the active Kanai's Cube powers); 19: ItemSnapshot::armory/gemRank/tag (136 bytes), kItemFlagArmory; 18: ActorSnapshot::rarePrefix/rareSuffix; 17: permanent powers (passives); 16: ItemSnapshot::stack; 15: player stats, equipped skills, reader health; 14: wallet (gold, blood shards, materials); 13: effects (buffs and cooldowns of the player) + gameTick; 2: kMaxItems 256, item height, UiLayout; 3: big map; 4: scenes; 5: salvage UI; 6: rift progress; 7: stash tab/page rects; 8: which stash buttons exist; 9: salvage-all buttons; 10: greater rift timer; 11: the game's minimap rect; 12: ActorSnapshot::affixMask
 constexpr int kMaxScenes = 512;  // scenes of the current world (a rift has ~100-250)
 constexpr int kMaxActors = 256;
 constexpr int kMaxItems = 256;  // inventory + equipped + the visible stash tab (70)
@@ -105,7 +106,9 @@ struct ActorSnapshot {
 };
 
 constexpr uint8_t kItemFlagAncient = 1, kItemFlagPrimal = 2, kItemFlagBonus = 4, kItemFlagUnidentified = 8;
+constexpr uint8_t kItemFlagArmory = 16;  // a ground item that is in an Armory loadout (the same bit as kActorFlagUsed: other actor kinds)
 constexpr uint8_t kActorFlagUsed = 16;  // pylon/shrine already clicked (gizmo attributes)
+constexpr uint8_t kActorFlagIllusion = 32;  // elites/bosses: a copy of another monster (Illusionist, a guardian's clone), not the real one
 
 // Player-facing name of a pylon/shrine from its SNO name (rift pylons are
 // x1_LR_Shrine_*); nullptr if the actor is neither.
@@ -129,6 +132,7 @@ inline const char* ShrineLabel(const char* sno) {
 // D3 inventory slot ids (ACD +0x124): 0 backpack, 1..13 equipped, 15 stash.
 constexpr uint8_t kItemLocationBackpack = 0;
 constexpr uint8_t kItemLocationStash = 15;
+constexpr uint8_t kItemLocationSocket = 20;  // a gem sitting in a socket (its parent item: ACD +0x120)
 constexpr uint8_t kItemLocationGround = 254;  // ours: dropped item lying in the world
 constexpr uint8_t kItemLocationUnknown = 255;
 
@@ -161,7 +165,10 @@ struct ItemSnapshot {
     uint8_t height = 1;                       // grid cells tall (rings/amulets/belts/gems 1, else 2)
     uint8_t augmentRank = 0;                  // Caldesann's Despair gem rank (0 = not augmented)
     uint8_t bonus = 0;                        // 1 = bonus drop (crucible, key, Ramaladni's, legendary gem, ...)
+    uint8_t armory = 0;                       // 1 = the item is in one of the character's Armory loadouts (version 19)
+    uint8_t gemRank = 0;                      // rank of the legendary gem socketed into this item (0 = none), version 19
     uint32_t stack = 0;                       // stack size of gems and materials (0 = not a stack / unknown), version 16
+    char tag[8] = {};                         // short text for the icon: a Horadric Cache's "A3: T10", version 19
 };
 
 // Game UI geometry, in D3's virtual UI units (1200 tall, a centred 4:3 area of
@@ -199,6 +206,17 @@ struct UiLayout {
     float riftTimerFraction = -1.f;  // greater rift: elapsed share of the 15 min limit (0..1), -1 unknown
     uint8_t minimapOpen = 0;  // the game's minimap is shown
     UiRect minimapRect;       // its arrow region: the circle the icons live in (centre, radius = half the width)
+    // Appended in version 21: Kanai's Cube. The cube itself (transmute_dialog) and its recipe pages (Kanais_Recipes_main)
+    // are two dialogs; the runner needs both open. The page signature identifies the recipe page that is shown (the page
+    // number control's 8 bytes at +0xAA0, see analysis/ENGINE_MINING.md); 0 = unknown.
+    uint8_t cubeOpen = 0;
+    uint8_t cubeRecipesOpen = 0;
+    uint8_t cubePad[2] = {};
+    uint32_t cubePageSig[2] = {};
+    UiRect cubeTransmuteButton;
+    UiRect cubeFillButton;
+    UiRect cubePageNext;
+    UiRect cubePagePrev;
 };
 
 // The rift progress bar's marker slides along the bar: its left edge is the bar's left edge at
@@ -304,6 +322,8 @@ struct WorldSnapshot {
     // Appended in version 17: powers on the character without a timer (passive skills, item powers, set bonuses)
     uint32_t passiveCount = 0;
     PassiveSnapshot passives[kMaxPassives];
+    // Appended in version 20: the four powers that are active in Kanai's Cube
+    CubeSnapshot cube;
 };
 
 static_assert(std::is_trivially_copyable_v<WorldSnapshot>, "snapshots must be memcpy-able");
@@ -311,15 +331,16 @@ static_assert(std::is_trivially_copyable_v<WorldSnapshot>, "snapshots must be me
 // Actor: 8+8+4+4+4+1+1+48+2 = 80 (align 8). Item: 8+4+1*5+48+48+6 = 119 -> 120.
 // UiLayout: 4 + 16 * (2 + kEquipSlots) + 8 = 268.
 static_assert(sizeof(ActorSnapshot) == 96, "ActorSnapshot layout changed");
-static_assert(sizeof(ItemSnapshot) == 128, "ItemSnapshot layout changed");
-static_assert(sizeof(UiLayout) == 516, "UiLayout layout changed");
+static_assert(sizeof(ItemSnapshot) == 136, "ItemSnapshot layout changed");
+static_assert(sizeof(UiLayout) == 592, "UiLayout layout changed");
 static_assert(sizeof(EffectSnapshot) == 16, "EffectSnapshot layout changed");
 static_assert(sizeof(WalletSnapshot) == 80, "WalletSnapshot layout changed");
 static_assert(sizeof(PlayerSnapshot) == 144, "PlayerSnapshot layout changed");
 static_assert(sizeof(PassiveSnapshot) == 8, "PassiveSnapshot layout changed");
 static_assert(sizeof(SkillSnapshot) == 16, "SkillSnapshot layout changed");
 static_assert(sizeof(ReaderHealth) == 24, "ReaderHealth layout changed");
-static_assert(offsetof(WorldSnapshot, ui) == 48 + kMaxActors * 96 + kMaxItems * 128,
+static_assert(sizeof(CubeSnapshot) == 4 + 4 * kCubeSlots + kCubeSlots * kCubeNameLen, "CubeSnapshot layout changed");
+static_assert(offsetof(WorldSnapshot, ui) == 48 + kMaxActors * 96 + kMaxItems * 136,
               "WorldSnapshot layout changed");
 
 // Map orientation: D3's isometric camera shows the world axes diagonally, so

@@ -6,6 +6,9 @@
 #include <vector>
 
 #include "AcdTable.h"
+#include "Armory.h"
+#include "Cube.h"
+#include "CubeCraft.h"
 #include "AttribTable.h"
 #include "Boxes.h"
 #include "PluginAssets.h"
@@ -20,6 +23,7 @@
 #include "Snapshot.h"
 #include "BasesCache.h"
 #include "ItemSearch.h"
+#include "ItemTags.h"
 #include "Paths.h"
 #include "Salvage.h"
 #include "SceneCells.h"
@@ -427,6 +431,24 @@ static void TestSalvageRules() {
     rules.protectEquippedAncients = false;
     CHECK(IsSalvageCandidate(it, safe, rules, worn, n));  // rule disabled
 
+    // Armory loadouts: an item in one is kept, and so blocks "salvage all" of its quality
+    it.armory = 1;
+    CHECK(!IsSalvageCandidate(it, safe, rules, worn, n));
+    rules.protectArmory = false;
+    CHECK(IsSalvageCandidate(it, safe, rules, worn, n));  // rule disabled
+    rules.protectArmory = true;
+    it.armory = 0;
+    CHECK(IsSalvageCandidate(it, safe, rules, worn, n));
+
+    // the never-by-name list: part of the display name, any case, ';' between entries
+    rules.neverNames = "Puzzle Ring;  oculus ";
+    CHECK(!IsSalvageCandidate(it, safe, rules, worn, n));
+    rules.neverNames = "Puzzle Ring; ;Stone of Jordan";
+    CHECK(IsSalvageCandidate(it, safe, rules, worn, n));  // other names and empty entries change nothing
+    CHECK(NameInList("puzzle ring", "Puzzle Ring"));
+    CHECK(!NameInList("", "Puzzle Ring") && !NameInList(";", "Puzzle Ring") && !NameInList("Puzzle", ""));
+    rules.neverNames.clear();
+
     // rarity mask, ancient/primal keeps, never-salvage families
     ItemSnapshot g;
     g.location = kItemLocationBackpack;
@@ -552,6 +574,16 @@ static void TestSettingsTable() {
     CHECK(t.LoadText("shape=7") == 1 && shape == Shape::C);
     CHECK(!t.Has("oldOn") || t.Has("on"));
 
+    // a text field: kept as typed (inner spaces, ';'), trimmed at the ends, one line, cut at its limit
+    std::string words = "Puzzle Ring; Stone";
+    SettingsTable ts;
+    ts.AddString("words", words, 8);
+    CHECK(ts.SaveText() == "words=Puzzle Ring; Stone\n");
+    CHECK(ts.LoadText("words =  Puzzle Ring; Stone  \n") == 1 && words == "Puzzle R");
+    words = "a\nb";
+    CHECK(ts.SaveText() == "words=a b\n");
+    CHECK(ts.LoadText("words=") == 1 && words.empty());
+
     // file round trip, unicode folder
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / L"d3hud_settings_é日";
@@ -579,6 +611,7 @@ struct State {
     std::vector<d3h_actor> actors;
     std::vector<d3h_effect> effects;
     d3h_wallet wallet{};
+    d3h_cube cube{};
     d3h_player player{};
     std::vector<d3h_skill> skills;
     d3h_health health{};
@@ -632,6 +665,11 @@ d3h_bool GetHealth(d3h_health* out) {
 d3h_bool GetEffect(uint32_t i, d3h_effect* out) {
     if (i >= g.effects.size()) return 0;
     *out = g.effects[i];
+    return 1;
+}
+d3h_bool GetCube(d3h_cube* out) {
+    *out = g.cube;
+    out->size = sizeof(*out);
     return 1;
 }
 d3h_bool GetWallet(d3h_wallet* out) {
@@ -702,7 +740,7 @@ d3h_host MakeHost() {
     d3h_host h{};
     h.size = sizeof(h);
     h.api_version = D3H_API_VERSION;
-    h.log = Log; h.get_frame = GetFrame; h.get_actor = GetActor; h.get_effect = GetEffect; h.get_wallet = GetWallet; h.get_player = GetPlayer; h.get_skill = GetSkill; h.get_health = GetHealth; h.get_passive = GetPassive; h.subscribe = Subscribe; h.draw_text = DrawText;
+    h.log = Log; h.get_frame = GetFrame; h.get_actor = GetActor; h.get_effect = GetEffect; h.get_wallet = GetWallet; h.get_cube = GetCube; h.get_player = GetPlayer; h.get_skill = GetSkill; h.get_health = GetHealth; h.get_passive = GetPassive; h.subscribe = Subscribe; h.draw_text = DrawText;
     h.world_to_screen = WorldToScreen; h.draw_rect = DrawRect; h.draw_line = DrawLine; h.register_panel = RegisterPanel;
     h.text_size = TextSize;
     h.register_box = RegisterBox; h.load_image = LoadImage; h.draw_image = DrawImage; h.register_page = RegisterPage; h.define_setting = Define; h.get_bool = GetBool; h.get_int = GetInt;
@@ -942,6 +980,147 @@ static void TestPlayerStats() {
     CHECK(HeroClassFromActorName("Zombie_A") == HeroClass::Unknown && HeroClassFromActorName(nullptr) == HeroClass::Unknown);
 }
 
+static void TestCubeCraft() {
+    const CubeRules rules;
+    const std::unordered_set<uint64_t> none;
+    ItemSnapshot rare;
+    rare.id = 7;
+    rare.rarity = ItemRarity::Rare;
+    rare.location = kItemLocationBackpack;
+    CHECK(IsUpgradeRareCandidate(rare, rules, none));
+    ItemSnapshot it = rare;
+    it.rarity = ItemRarity::Legendary;  // only rares are upgraded
+    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    it = rare;
+    it.location = kItemLocationStash;   // only what is in the backpack can be right-clicked into the cube
+    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    it = rare;
+    it.identified = false;
+    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    it = rare;
+    it.stack = 5;
+    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    it = rare;
+    it.bonus = 1;
+    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    it = rare;
+    it.verdict = SalvageVerdict::Keep;  // the user's own keep rules win
+    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    it = rare;
+    it.armory = 1;
+    CHECK(!IsUpgradeRareCandidate(it, rules, none));
+    CubeRules loose = rules;
+    loose.protectArmory = false;
+    CHECK(IsUpgradeRareCandidate(it, loose, none));
+    const std::unordered_set<uint64_t> refused = {7};  // the game gave it back once: never again
+    CHECK(!IsUpgradeRareCandidate(rare, rules, refused));
+    ItemSnapshot items[3] = {rare, it, rare};
+    items[2].id = 9;
+    CHECK(CountUpgradeCandidates(items, 3, rules, none) == 2);
+    CHECK(CountUpgradeCandidates(items, 3, rules, refused) == 1);
+
+    WalletSnapshot w;
+    CHECK(UpgradeRareAffordable(w) == 0);  // wallet not read: never guess
+    w.valid = 1;
+    w.materials[static_cast<int>(Material::DeathsBreath)] = 99;
+    w.materials[static_cast<int>(Material::ReusableParts)] = 1000;
+    w.materials[static_cast<int>(Material::ArcaneDust)] = 1000;
+    w.materials[static_cast<int>(Material::VeiledCrystal)] = 1000;
+    CHECK(UpgradeRareAffordable(w) == 3);  // 99 / 25
+    w.materials[static_cast<int>(Material::VeiledCrystal)] = 149;
+    CHECK(UpgradeRareAffordable(w) == 2);  // 149 / 50
+    w.materials[static_cast<int>(Material::ArcaneDust)] = 49;
+    CHECK(UpgradeRareAffordable(w) == 0);
+
+    UiLayout ui;
+    const uint32_t sig[2] = {0x23A68F7Au, 0x148705FDu};
+    const uint32_t unknown[2] = {0, 0};
+    CHECK(!CubeSigKnown(unknown));
+    CHECK(!CubePageIs(ui, sig));  // recipes dialog closed
+    ui.cubeRecipesOpen = 1;
+    ui.cubePageSig[0] = sig[0];
+    ui.cubePageSig[1] = sig[1];
+    CHECK(CubePageIs(ui, sig));
+    ui.cubePageSig[0] = 0xEADB3E5Fu;  // another page
+    CHECK(!CubePageIs(ui, sig));
+    ui.cubePageSig[0] = ui.cubePageSig[1] = 0;
+    CHECK(!CubePageIs(ui, unknown));  // an unlearned page never matches, not even the unread signature
+}
+
+static void TestCube() {
+    const std::unordered_set<uint32_t> legendary = {0x249E3A98, 0x74DE155D, 0xB9476DFB, 0x508DE899};
+    std::vector<uint32_t> w(kCubeListDwords, kCubeEmpty);
+    w[0] = 0x249E3A98;
+    w[1] = 0x74DE155D;
+    w[2] = 0xB9476DFB;
+    w[kCubeListEntries] = 3;
+    CHECK(LooksLikeCubeList(w.data(), legendary));
+    w[kCubeListEntries] = 2;  // the count must be right
+    CHECK(!LooksLikeCubeList(w.data(), legendary));
+    w[kCubeListEntries] = 3;
+    w[5] = 0x11111111;  // an entry that is no legendary item: a database, not the list
+    w[kCubeListEntries] = 4;
+    CHECK(!LooksLikeCubeList(w.data(), legendary));
+    w[5] = kCubeEmpty;
+    w[kCubeListEntries] = 3;
+    w[0] = kCubeEmpty;  // the list is filled from slot 0
+    CHECK(!LooksLikeCubeList(w.data(), legendary));
+    std::vector<uint32_t> none(kCubeListDwords, kCubeEmpty);
+    none[kCubeListEntries] = 0;
+    CHECK(!LooksLikeCubeList(none.data(), legendary));  // nothing extracted: indistinguishable from any empty run
+    CubeSnapshot snap;
+    CHECK(snap.valid == 0 && snap.gbid[3] == kCubeEmpty && snap.name[0][0] == '\0');
+}
+
+static void TestItemTags() {
+    CHECK(HoradricCacheTag("HoradricCacheA3") == "A3");
+    CHECK(HoradricCacheTag("HoradricCacheA5Hard") == "A5: H");
+    CHECK(HoradricCacheTag("HoradricCacheA1Expert") == "A1: E" && HoradricCacheTag("HoradricCacheA2Master") == "A2: M");
+    CHECK(HoradricCacheTag("BonusAct3Bag") == "A3");
+    CHECK(HoradricCacheTag("BonusAct2BagT10") == "A2: T10" && HoradricCacheTag("BonusAct5BagT16") == "A5: T16");
+    CHECK(HoradricCacheTag("BonusAct4BagMaster") == "A4: M");
+    CHECK(HoradricCacheTag("DoubleBountyBagAct1T3") == "A1: T3");
+    CHECK(HoradricCacheTag("HoradricCacheA2Torment9") == "A2: T9");
+    // not bounty bags, or no act: no tag
+    CHECK(HoradricCacheTag("HoradricCacheBonusAct").empty() && HoradricCacheTag("Bonus_Act1_Bag_1-69").empty());
+    CHECK(HoradricCacheTag("GreaterHoradricCache").empty() && HoradricCacheTag("Helm_003").empty() && HoradricCacheTag(nullptr).empty());
+    CHECK(HoradricCacheTag("BonusAct6Bag").empty());
+    CHECK(HoradricCacheTag("BonusAct5BagT16").size() < kItemTagLen);
+}
+
+static void TestArmory() {
+    const std::unordered_set<uint32_t> known = {0x78FC013F, 0x7949018C, 0x799401D7, 0x793F0182, 0x79B301F6, 0x79AE01F1, 0x79400183};
+    // a loadout as measured live: head, torso, empty off hand, main hand, hands, waist, feet, shoulders, ...
+    uint32_t t[kArmoryEntries] = {0x78FC013F, 0x7949018C, 0xFFFFFFFF, 0x799401D7, 0x793F0182, 0x79B301F6, 0x79AE01F1,
+                                  0x79400183, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x786000A3};
+    CHECK(LooksLikeArmoryTable(t, kArmoryEntries, known));  // the potion's id is stray (not placed yet): one is tolerated
+    t[13] = 0x78FC013F;
+    CHECK(LooksLikeArmoryTable(t, kArmoryEntries, known));
+    t[13] = 0x786000A3;
+    t[12] = 0x1234;  // two stray entries: a region of ids, not a loadout
+    CHECK(!LooksLikeArmoryTable(t, kArmoryEntries, known));
+    t[12] = 0xFFFFFFFF;
+    t[13] = 0x786000A3;
+    // noise: a list that happens to hold three known ids, or empty slots only
+    uint32_t noise[kArmoryEntries] = {0x78FC013F, 1, 2, 3, 4, 0x7949018C, 5, 6, 7, 8, 0x799401D7, 9, 10, 11};
+    CHECK(!LooksLikeArmoryTable(noise, kArmoryEntries, known));
+    // a gem list: our ids at every second entry (five of them) is not a loadout
+    uint32_t gems[kArmoryEntries] = {0x78FC013F, 0, 0x7949018C, 0, 0x799401D7, 0, 0x793F0182, 0, 0x79B301F6, 0, 0, 0, 0, 0};
+    CHECK(!LooksLikeArmoryTable(gems, kArmoryEntries, known));
+    uint32_t empty[kArmoryEntries];
+    for (uint32_t& v : empty) v = 0xFFFFFFFF;
+    CHECK(!LooksLikeArmoryTable(empty, kArmoryEntries, known));
+    // several hits of one table merge into one start; a second set 0x318 further on is its own table
+    const std::vector<uint64_t> hits = {0x1000, 0x1030, 0x1090, 0x1000 + 0x318, 0x1000 + 0x318 + 0x30};
+    const std::vector<uint64_t> starts = MergeArmoryStarts(hits);
+    CHECK(starts.size() == 2 && starts[0] == 0x1000 && starts[1] == 0x1318);
+    // a loadout has no known id right before or after its 14 entries; a run inside a big list of all our items does
+    CHECK(ArmoryTableIsDelimited(0xFFFFFFFF, 0, known));
+    CHECK(ArmoryTableIsDelimited(kNoNeighbour, kNoNeighbour, known));  // not readable: no evidence against
+    CHECK(!ArmoryTableIsDelimited(0x78FC013F, 0, known));
+    CHECK(!ArmoryTableIsDelimited(0, 0x7949018C, known));
+}
+
 static void TestWallet() {
     // a table as measured live: gold (more than 32 bits), blood shards, an unused id, then materials; ids count up
     std::vector<uint8_t> t(kWalletBytes + 64, 0xAB);
@@ -1081,7 +1260,7 @@ static void TestLuaSandbox() {
 
     CHECK(load("ok", "assert(os == nil and io == nil and require == nil and dofile == nil and loadfile == nil and load == nil "
                      "and debug == nil and package == nil and collectgarbage == nil and print == nil)\n"
-                     "assert(string.dump == nil and d3hud.api == 11)\n"
+                     "assert(string.dump == nil and d3hud.api == 13)\n"
                      "assert(string.format('%d', 3) == '3' and math.floor(2.5) == 2 and #table.concat({'a','b'}) == 2)") != nullptr);
     CHECK(err.empty());
 
@@ -1228,6 +1407,23 @@ static void TestLuaEffects() {
     d3h_host older = fake::MakeHost();
     older.size = static_cast<uint32_t>(offsetof(d3h_host, get_wallet));
     CHECK(LuaPlugin::Load(WritePlugin(root, "nowalletapi", "assert(d3hud.wallet == nil)"), older, err) != nullptr);
+
+    // Kanai's Cube: nil until the reader has found the data; then the item names by slot, absent keys for empty slots
+    fake::g.cube = d3h_cube{};
+    CHECK(LuaPlugin::Load(WritePlugin(root, "nocube", "assert(d3hud.cube() == nil)"), host, err) != nullptr);
+    fake::g.cube.valid = 1;
+    for (uint32_t& gbid : fake::g.cube.gbid) gbid = 0xFFFFFFFFu;
+    fake::g.cube.gbid[0] = 0x508DE899u;
+    strcpy_s(fake::g.cube.name[0], "In-geom");
+    fake::g.cube.gbid[2] = 0xC7350C9Fu;  // a name the host does not know: the plugin still gets something readable
+    CHECK(LuaPlugin::Load(WritePlugin(root, "cube",
+        "local c = d3hud.cube()\n"
+        "assert(c.weapon == 'In-geom' and c.armor == nil and c.universal == nil and c.count == 2)\n"
+        "assert(c.jewelry == 'Item C7350C9F')"), host, err) != nullptr);
+    CHECK(err.empty());
+    d3h_host noCube = fake::MakeHost();
+    noCube.size = static_cast<uint32_t>(offsetof(d3h_host, get_cube));
+    CHECK(LuaPlugin::Load(WritePlugin(root, "nocubeapi", "assert(d3hud.cube == nil)"), noCube, err) != nullptr);
 
     // the player's numbers: nil until the reader has read them
     fake::g.player = d3h_player{};
@@ -1599,6 +1795,16 @@ assert(fmt.hms(3725) == "1:02:05" and fmt.pct(0.427) == "43%")
 assert(fmt.big(999) == "999" and fmt.big(1000) == "1.00K" and fmt.big(45600) == "45.6K" and fmt.big(1234567) == "1.23M")
 assert(fmt.big(1.5e12) == "1.50T" and fmt.big(0) == "0" and fmt.dur(3.14) == "3.1s" and fmt.dur(75) == "1:15")
 assert(fmt.pretty("x1_Fallen_Champion") == "Fallen Champion" and fmt.pretty("FallenHound") == "Fallen Hound")
+assert(fmt.grouped(1234567) == "1,234,567" and fmt.grouped(999) == "999" and fmt.grouped(0) == "0" and fmt.grouped(1000) == "1,000")
+assert(fmt.grouped(-1234) == "-1,234" and fmt.grouped(3219835433.0) == "3,219,835,433")
+assert(fmt.clock(75.4) == "1:15" and fmt.clock(9) == "0:09" and fmt.clock(-3) == "0:00" and fmt.clock(59.6) == "1:00")
+assert(fmt.trim("  a b \t") == "a b" and fmt.trim("") == "")
+local typed = fmt.split_list(" Foo, bar ,,Foo ,baz ")
+assert(#typed == 4 and typed[1] == "Foo" and typed[2] == "bar" and typed[3] == "Foo" and typed[4] == "baz")
+typed = fmt.split_list(" Foo, bar ,,Foo ,baz ", { lower = true, unique = true })
+assert(#typed == 3 and typed[1] == "foo" and typed[3] == "baz")
+assert(#fmt.split_list("a;b ; c", { sep = ";" }) == 3 and #fmt.split_list("") == 0 and #fmt.split_list(" , ,") == 0)
+assert(type(draw.line_height(1)) == "number")
 assert(store.pack_map({ b = 2, a = 1 }) == "a=1;b=2")
 assert(store.unpack_map("a=1;b=2", { number = true }).b == 2 and store.unpack_map("a=x;b=y").a == "x")
 assert(store.pack_map({ k = 1.5 }, { sep = ",", format = function(v) return string.format("%.1f", v) end }) == "k=1.5")
@@ -1954,6 +2160,78 @@ static void TestMaterialsPlugin() {
     CHECK(!p->disabled());
 }
 
+static void TestTimeTrackerPlugin() {
+    namespace fs = std::filesystem;
+    fake::g.Reset();
+    const d3h_host host = fake::MakeHost();
+    std::string err;
+    auto p = LuaPlugin::Load(fs::path(D3HUD_SOURCE_DIR) / L"plugins" / L"timetracker", host, err);
+    CHECK(p != nullptr);
+    if (p == nullptr) {
+        fprintf(stderr, "timetracker: %s\n", err.c_str());
+        return;
+    }
+    // the list of areas is typed by the user: spaces, empty entries and repeats are tolerated
+    CHECK(fake::g.settings.SetString("timetracker.areas", " Town , Rifts,, Town ,Bounties "));
+    for (int t : {1000, 2000, 3000}) {  // two seconds in the area every world falls into
+        fake::g.frame.time_ms = t;
+        fake::Fire(D3H_EVENT_SNAPSHOT);
+    }
+    fake::g.lines.clear();
+    fake::DrawPanels();
+    std::string text;
+    for (const std::string& l : fake::g.lines) text += l + "\n";
+    CHECK(text.find("total 0:00:02") != std::string::npos);  // the panel built its rows from the typed area list
+    if (p->disabled()) fprintf(stderr, "timetracker: %s", p->lastError().c_str());
+    CHECK(!p->disabled());
+}
+
+static void TestCubePlugin() {
+    namespace fs = std::filesystem;
+    fake::g.Reset();
+    const d3h_host host = fake::MakeHost();
+    std::string err;
+    auto p = LuaPlugin::Load(fs::path(D3HUD_SOURCE_DIR) / L"plugins" / L"cube", host, err);
+    CHECK(p != nullptr);
+    if (p == nullptr) {
+        fprintf(stderr, "cube: %s\n", err.c_str());
+        return;
+    }
+    CHECK(fake::g.boxes.size() == 1);
+    auto drawn = [&] {
+        fake::g.drawn.clear();
+        fake::DrawBoxes();
+        std::string all;
+        for (const std::string& d : fake::g.drawn) all += d + "\n";
+        return all;
+    };
+    fake::g.cube.valid = 1;
+    for (uint32_t& gbid : fake::g.cube.gbid) gbid = 0xFFFFFFFFu;
+    fake::g.cube.gbid[0] = 1;
+    strcpy_s(fake::g.cube.name[0], "In-geom");
+    fake::g.cube.gbid[1] = 2;
+    strcpy_s(fake::g.cube.name[1], "The Crudest Boots");
+    fake::g.cube.gbid[2] = 3;
+    strcpy_s(fake::g.cube.name[2], "Ring of Royal Grandeur");
+    CHECK(drawn().find("In-geom") == std::string::npos);  // inventory closed: nothing
+    fake::g.frame.ui_flags = D3H_UI_INVENTORY;
+    std::string shown = drawn();
+    for (const char* needle : {"Kanai's Cube", "Weapon", "In-geom", "Armor", "The Crudest Boots", "Jewelry", "Ring of Royal Grandeur"})
+        CHECK(shown.find(needle) != std::string::npos);
+    CHECK(shown.find("Universal") == std::string::npos);  // the fourth slot is not shown while it is empty
+    fake::g.cube.gbid[3] = 4;
+    strcpy_s(fake::g.cube.name[3], "Fulminator");
+    shown = drawn();
+    CHECK(shown.find("Universal") != std::string::npos && shown.find("Fulminator") != std::string::npos);
+    fake::g.cube.valid = 0;  // the reader has not found the cube data: nothing to show
+    CHECK(drawn().find("In-geom") == std::string::npos);
+    fake::g.cube.valid = 1;
+    CHECK(fake::g.settings.SetNumber("cube.inv_box", 0));
+    CHECK(drawn().find("In-geom") == std::string::npos);
+    if (p->disabled()) fprintf(stderr, "cube: %s", p->lastError().c_str());
+    CHECK(!p->disabled());
+}
+
 static void TestEffectsPlugin() {
     namespace fs = std::filesystem;
     fake::g.Reset();
@@ -2128,16 +2406,23 @@ static void TestConventionPlugin() {
     fake::g.imagesDrawn.clear();
     frame(16.5, dh);
     CHECK(hud("Cold in 11.5"));
-    // the icon of Cold (slot 2) is drawn left of the text: the box is a square icon + gap + text wide
+    // the icon of the ACTIVE element (Fire, slot 3) is drawn left of the text, which still names the chosen Cold:
+    // the box is a square icon + gap + text wide
     CHECK(fake::g.imagesDrawn.size() == 1 && fake::g.imageNames.size() == 7);
     if (fake::g.imagesDrawn.size() == 1) {
-        const auto cold = std::find(fake::g.imageNames.begin(), fake::g.imageNames.end(), "cold.png") - fake::g.imageNames.begin() + 1;
-        CHECK(fake::g.imagesDrawn[0].image == cold && fake::g.imagesDrawn[0].tint == 0xFFFFFFFFu);
+        const auto fire = std::find(fake::g.imageNames.begin(), fake::g.imageNames.end(), "fire.png") - fake::g.imageNames.begin() + 1;
+        CHECK(fake::g.imagesDrawn[0].image == fire && fake::g.imagesDrawn[0].tint == 0xFFFFFFFFu);
         CHECK(fake::g.boxes[0].size.x > fake::g.boxes[0].size.y * 2.f);
     }
     CHECK(panel().find("Cold    <- yours") != std::string::npos);
     for (double t = 17.0; t <= 20.5; t += 0.5) frame(t, dh);  // Lightning active, 3.5 s left: Physical follows, then Cold
     CHECK(hud("Cold in 7.5"));
+    {   // Lightning (slot 5) is active now: the icon follows the ring, the text keeps counting to Cold
+        fake::g.imagesDrawn.clear();
+        fake::DrawBoxes();
+        const auto lightning = std::find(fake::g.imageNames.begin(), fake::g.imageNames.end(), "lightning.png") - fake::g.imageNames.begin() + 1;
+        CHECK(fake::g.imagesDrawn.size() == 1 && fake::g.imagesDrawn[0].image == lightning);
+    }
     for (double t = 21.0; t <= 29.0; t += 0.5) {
         if (t == 28.0) {
             // the moment between two elements, as polling often sees it: Physical has run out and Cold has not started
@@ -2195,6 +2480,65 @@ static void TestConventionPlugin() {
     CHECK(hud("pick your element"));
     CHECK(!p->disabled());
     if (p->disabled()) fprintf(stderr, "convention: %s", p->lastError().c_str());
+}
+
+// With the hero class known, the order of the elements comes from the plugin's table: no lap to learn.
+static void TestConventionClassTable() {
+    namespace fs = std::filesystem;
+    fake::g.Reset();
+    fake::g.frame.screen_w = 1920.f;
+    fake::g.frame.screen_h = 1080.f;
+    fake::g.player = d3h_player{};
+    fake::g.player.size = sizeof(d3h_player);
+    fake::g.player.valid = 1;
+    fake::g.player.hero_class = 3;  // Demon Hunter: Cold, Fire, Lightning, Physical
+    const d3h_host host = fake::MakeHost();
+    std::string err;
+    auto p = LuaPlugin::Load(fs::path(D3HUD_SOURCE_DIR) / L"plugins" / L"convention", host, err);
+    CHECK(p != nullptr);
+    if (p == nullptr) return;
+    auto frame = [&](double t, int slot) {
+        const double within = std::fmod(t, 4.0);
+        d3h_effect e = FxEntry(430674, D3H_EFFECT_BUFF, 4.f, static_cast<float>(4.0 - within), "Convention", "Generic_ConventionOfElements");
+        e.slot = slot;
+        fake::g.effects = {e};
+        fake::g.frame.time_ms = t * 1000.0;
+        fake::g.drawn.clear();
+        fake::Fire(D3H_EVENT_FRAME);
+        fake::DrawBoxes();
+    };
+    auto panel = [&](const char* press = "") {
+        fake::g.press = press;
+        fake::g.lines.clear();
+        fake::DrawPanels();
+        fake::g.press.clear();
+        std::string text;
+        for (const std::string& l : fake::g.lines) text += l + "\n";
+        return text;
+    };
+    auto hud = [&](const char* needle) {
+        for (const std::string& d : fake::g.drawn)
+            if (d.find(needle) != std::string::npos) return true;
+        return false;
+    };
+    // the very first element seen is Lightning (slot 5): Physical, Cold, Fire follow, wrapping round the list
+    frame(0.0, 5);
+    std::string text = panel();
+    CHECK(text.find("Learning") == std::string::npos);
+    const auto at = [&](const char* needle) { return text.find(needle); };
+    CHECK(at("    Lightning") < at("    Physical") && at("    Physical") < at("    Cold") && at("    Cold") < at("    Fire"));
+    panel("mine##2");  // Cold: 4 s (rest of Lightning) + 4 (Physical) away
+    frame(0.5, 5);
+    CHECK(hud("Cold in 7.5"));
+
+    // another hero: a Necromancer has three elements, the ring comes back to the first after Poison
+    fake::g.player.hero_class = 5;
+    frame(10.0, 7);
+    frame(10.5, 7);
+    text = panel();
+    CHECK(at("    Poison") < at("    Cold") && at("    Cold") < at("    Physical"));
+    CHECK(text.find("Fire") == std::string::npos || at("    Fire") == std::string::npos);
+    CHECK(!p->disabled());
 }
 
 static void TestDamageMeter() {
@@ -2269,7 +2613,34 @@ static void TestDamageMeter() {
     tick(8.2, {rare(55, 300.f, 600)});
     tick(30.0, {rare(55, 300.f, 100)});
     CHECK(panel().find("no fight right now") != std::string::npos);
+
+    // copies (an Illusionist's illusions): their life is no damage, whether they are shot down or vanish while hurt
+    auto copy = [&](uint64_t id, int life) {
+        d3h_actor a = rare(id, 400.f, life);
+        a.flags |= D3H_FLAG_ILLUSION;
+        return a;
+    };
+    for (int i = 0; i < 10; ++i) tick(40.0 + i * 0.1, {copy(300, 1000 - 100 * i), copy(301, 1000 - 50 * i)});
+    tick(41.0, {});  // both gone: one at 10% life just after being hurt would be a kill if it were real
+    tick(41.1, {});
+    CHECK(panel().find("no fight right now") != std::string::npos);
+    // a flag that arrives late: the copy was seen as a normal rare for a moment, and is dropped without a kill
+    tick(50.0, {rare(310, 400.f, 1000)});
+    tick(50.1, {rare(310, 400.f, 120)});  // real damage: a fight starts
+    tick(50.2, {copy(310, 100)});         // now it is known to be a copy
+    tick(50.3, {});
+    CHECK(panel().find("this fight 880 in") != std::string::npos);  // the real 880 only: no kill of 100 left on top
     CHECK(!p->disabled());
+}
+
+// a monster that is a copy of another: the marker the reader looks for
+static void TestIllusionMarker() {
+    std::vector<AttribEntry> es = {{115, kAttribNoModifier, 1}, {865, 71108, 1}, {865, 210333, 1}};
+    CHECK(!HasIllusionMarker(es));  // the original has other visual effects, among them the Illusionist affix itself (71108)
+    es.push_back({865, kPowerIllusionistCast, 1});
+    CHECK(HasIllusionMarker(es));
+    CHECK(!HasIllusionMarker({}) && !HasIllusionMarker({{866, kPowerIllusionistCast, 1}}));
+    static_assert(kActorFlagIllusion == D3H_FLAG_ILLUSION && (kActorFlagIllusion & (kActorFlagUsed | kItemFlagBonus)) == 0);
 }
 
 // plugins/healthbars: bars for champions, rares and bosses that are on screen and alive
@@ -2790,6 +3161,9 @@ int main() {
     TestEffects();
     TestGameClock();
     TestWallet();
+    TestArmory();
+    TestItemTags();
+    TestCube();
     TestPlayerStats();
     TestPowerNames();
     TestDisplayNames();
@@ -2804,16 +3178,21 @@ int main() {
     TestLuaLibraries();
     TestHealthBars();
     TestDamageMeter();
+    TestIllusionMarker();
     TestEffectsPlugin();
     TestGroundEffectsPlugin();
     TestRiftLogPlugin();
     TestGroundEffectList();
     TestMaterialsPlugin();
+    TestCubePlugin();
+    TestTimeTrackerPlugin();
     TestConventionPlugin();
+    TestConventionClassTable();
     TestRaii();
     TestSnapshotInterp();
     TestAcdItemDecode();
     TestMapOrientation();
+    TestCubeCraft();
     if (g_failures == 0) {
         std::print("all core tests passed\n");
         return 0;

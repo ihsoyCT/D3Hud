@@ -177,6 +177,7 @@ struct LuaBinding {
         SetBool(L, "bonus", (a.flags & D3H_FLAG_BONUS) != 0);
         SetBool(L, "unidentified", (a.flags & D3H_FLAG_UNIDENTIFIED) != 0);
         SetBool(L, "used", (a.flags & D3H_FLAG_USED) != 0);  // pylon / shrine already clicked
+        SetBool(L, "illusion", (a.flags & D3H_FLAG_ILLUSION) != 0);  // elite or boss that is only a copy (API 12)
         SetStr(L, "name", a.name);
         SetStr(L, "display_name", a.display_name[0] != '\0' ? a.display_name : a.name);
         SetStr(L, "type_name", a.type_name[0] != '\0' ? a.type_name : a.name);  // the monster type, also for a rare (API 11)  // the English name ("Risen"); the internal name when unknown (API 11)
@@ -277,6 +278,26 @@ struct LuaBinding {
             lua_pushinteger(L, w.materials[i]);
             lua_setfield(L, -2, MaterialKey(static_cast<int>(i)));
         }
+        return 1;
+    }
+
+    // d3hud.cube() -> { weapon, armor, jewelry, universal (the item names of the powers active in Kanai's Cube; a key is
+    // absent for an empty slot), count (how many are filled) }, or nil while the reader has not found the cube data.
+    static int Cube(lua_State* L) {
+        d3h_cube c{};
+        c.size = sizeof(c);
+        if (!Self(L)->host_.get_cube(&c) || !c.valid) return 0;
+        static const char* const kSlot[D3H_CUBE_SLOTS] = {"weapon", "armor", "jewelry", "universal"};
+        lua_createtable(L, 0, D3H_CUBE_SLOTS + 1);
+        int count = 0;
+        for (int i = 0; i < D3H_CUBE_SLOTS; ++i) {
+            if (c.gbid[i] == 0xFFFFFFFFu) continue;
+            ++count;
+            char fallback[D3H_NAME_LEN];
+            snprintf(fallback, sizeof(fallback), "Item %08X", c.gbid[i]);  // a name the table does not know
+            SetStr(L, kSlot[i], c.name[i][0] ? c.name[i] : fallback);
+        }
+        SetNum(L, "count", count);
         return 1;
     }
 
@@ -1114,6 +1135,8 @@ std::unique_ptr<LuaPlugin> LuaPlugin::Load(const std::filesystem::path& dir, con
         LuaBinding::Register(L, p.get(), "effects", LuaBinding::Effects);
     if (D3H_HOST_HAS(&host, get_wallet) && host.get_wallet != nullptr)
         LuaBinding::Register(L, p.get(), "wallet", LuaBinding::Wallet);
+    if (D3H_HOST_HAS(&host, get_cube) && host.get_cube != nullptr)
+        LuaBinding::Register(L, p.get(), "cube", LuaBinding::Cube);
     if (D3H_HOST_HAS(&host, get_player) && host.get_player != nullptr)
         LuaBinding::Register(L, p.get(), "player", LuaBinding::Player);
     if (D3H_HOST_HAS(&host, get_skill) && host.get_skill != nullptr)

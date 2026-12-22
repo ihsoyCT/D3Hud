@@ -56,9 +56,16 @@ bool ItemNameTable::Load(const std::filesystem::path& path) {
         const bool inSet = !setGbid.empty() && strtoul(setGbid.c_str(), nullptr, 10) != 0xFFFFFFFFul;
         const unsigned long h = height.empty() ? 2 : strtoul(height.c_str(), nullptr, 10);
         table_[static_cast<uint32_t>(strtoul(gbid.c_str(), nullptr, 10))] = {
-            name, type, inSet, static_cast<uint8_t>(h == 1 ? 1 : 2)};
+            name, type, inSet, static_cast<uint8_t>(h == 1 ? 1 : 2), code.find("Unique") != std::string::npos, code};
     }
     return !table_.empty();
+}
+
+std::unordered_set<uint32_t> ItemNameTable::LegendaryGbids() const {
+    std::unordered_set<uint32_t> out;
+    for (const auto& [gbid, info] : table_)
+        if (info.legendary) out.insert(gbid);
+    return out;
 }
 
 const ItemNameInfo* ItemNameTable::Find(uint32_t gbid) const {

@@ -43,13 +43,6 @@ local ROWS = {
 
 local start = nil  -- the counts when the first reading came in
 
--- 1234567 -> "1,234,567"
-local function grouped(n)
-    local s = tostring(math.floor(n))
-    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
-    return (out:gsub("^,", ""))
-end
-
 local function wallet()
     local w = d3hud.wallet()
     if w and not start then
@@ -62,7 +55,7 @@ end
 local function gained(w, key)
     local d = w[key] - (start and start[key] or w[key])
     if d == 0 then return "" end
-    return string.format("   %s%s", d > 0 and "+" or "-", grouped(math.abs(d)))
+    return string.format("   %s%s", d > 0 and "+" or "-", fmt.grouped(math.abs(d)))
 end
 
 local LABEL_RGB, NUMBER_RGB, ZERO_RGB, TITLE_RGB = 0xB8B0A0, 0xFFE070, 0x807868, 0xE8C070
@@ -72,7 +65,7 @@ local SHARD_RGB, KEY_RGB = 0xFF7070, 0x80D0FF
 d3hud.box{
     id = "inventory", title = "Materials (inventory)", x = 0.03, y = 0.22,
     draw = function(x, y)
-        if not d3hud.get("inv_box") or not d3hud.frame().ui.inventory then return end
+        if not draw.inventory_shown("inv_box") then return end
         local w = wallet()
         if not w then return end
         local scale = d3hud.get("inv_scale")
@@ -85,13 +78,13 @@ d3hud.box{
             title_w = math.max(title_w, tw)
             for _, c in ipairs(row[2]) do
                 local n = w[c[1]] or 0
-                local number = c[1] == "gold" and fmt.big(n) or grouped(n)
+                local number = c[1] == "gold" and fmt.big(n) or fmt.grouped(n)
                 cells[#cells + 1] = { label = c[2], number = number, n = n, key = c[1] }
                 cell_w = math.max(cell_w, d3hud.text_size(c[2], small), d3hud.text_size(number, scale))
             end
             rows[#rows + 1] = { title = row[1], cells = cells }
         end
-        local _, label_h = d3hud.text_size("Ag", small)
+        local label_h = draw.line_height(small)
         local _, number_h = d3hud.text_size("0", scale)
         local row_h = label_h + number_h + 6
         local pad = 14 * scale
@@ -122,10 +115,10 @@ d3hud.panel{
             ui.text_disabled("the reader has not found the counters yet (is a character in the world?)")
             return
         end
-        ui.text(string.format("Gold          %s%s", grouped(w.gold), gained(w, "gold")))
+        ui.text(string.format("Gold          %s%s", fmt.grouped(w.gold), gained(w, "gold")))
         ui.separator()
         for _, row in ipairs(ROWS) do
-            ui.text(string.format("%-24s %s%s", row[2], grouped(w[row[1]]), gained(w, row[1])))
+            ui.text(string.format("%-24s %s%s", row[2], fmt.grouped(w[row[1]]), gained(w, row[1])))
         end
         ui.separator()
         if ui.button("count the gains from now") then start = nil end

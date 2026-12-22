@@ -38,9 +38,6 @@ Implemented 2026-10-30, one commit per group (see git log). Notes: "minimum rari
 labels is covered by the label mode; item "slot" rules are the never-salvage item types.
 
 **General**
-- Hotkeys: rebind F7/F8/F9/End (hard-coded today); a hotkey per panel.
-- Dock: corner, opacity, auto-hide when nothing is hovered.
-- Panels: background opacity per panel; compact mode.
 - Profiles: save/load whole layouts (farming vs rifting).
 
 **Minimap**

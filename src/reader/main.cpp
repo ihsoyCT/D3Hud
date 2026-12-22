@@ -46,6 +46,9 @@
 #include "SharedScan.h"
 #include "SnoTable.h"
 #include "UiControls.h"
+#include "ArmoryTable.h"
+#include "CubeTable.h"
+#include "ItemTags.h"
 #include "WalletTable.h"
 
 using namespace d3hud;
@@ -279,6 +282,24 @@ static bool MonsterHp(const Process& proc, const AcdTable* acds, const AttribTab
     return std::isfinite(*cur) && std::isfinite(*max) && *max > 0.f;
 }
 
+// Is this elite or boss only a copy of another monster? An Illusionist's illusions carry the Illusionist cast buff
+// (HasIllusionMarker), a guardian's clones are actors with "_Clone" in their SNO name (TerrorDemon_Clone_A, ...).
+// The answer never changes for an actor, so it is read once per ACD id; an unreadable attribute group is asked again.
+static bool IsIllusion(const Process& proc, const AcdTable* acds, const AttribTable* attribs, const RawActor& a,
+                       const SnoInfo& info) {
+    if (info.name.find("_Clone") != std::string::npos) return true;
+    if (acds == nullptr || attribs == nullptr || !a.hasAcd()) return false;
+    static thread_local std::unordered_map<uint32_t, bool> known;
+    if (const auto it = known.find(a.acd); it != known.end()) return it->second;
+    AcdItemRecord r;
+    std::vector<AttribEntry> entries;
+    if (!acds->ReadItem(proc, a.acd, &r) || r.attribGroup == 0 ||
+        attribs->Enumerate(proc, r.attribGroup, &entries) != AttribTable::Result::Found)
+        return false;
+    if (known.size() > 8192) known.clear();  // ACD ids are reused over a long session
+    return known[a.acd] = HasIllusionMarker(entries);
+}
+
 static int FillActors(const Process& proc, const AcdTable* acds, const AttribTable* attribs,
                       const std::vector<RawActor>& raw, const SnoTable& sno, Vec2 hint,
                       WorldSnapshot* snap, RawActor* player, bool* havePlayer,
@@ -322,6 +343,7 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
             uint32_t missing = 0;
             (void)MonsterHp(proc, acds, attribs, a, &s.currentHp, &s.maxHp, &missing);  // unreadable: stays unknown
             if (missing != 0 && hpMissingGroups != nullptr) hpMissingGroups->push_back(missing);
+            if (IsIllusion(proc, acds, attribs, a, *info)) s.itemFlags |= kActorFlagIllusion;
             if (kind == ActorKind::Rare && acds != nullptr && a.hasAcd())
                 (void)acds->ReadRareName(proc, a.acd, &s.rarePrefix, &s.rareSuffix);  // not found: no name part
             uint32_t affixes = 0;
@@ -349,6 +371,7 @@ static bool DescribeItem(const Process& proc, const AttribTable& attribs, const 
         strncpy_s(it->typeName, n->type.c_str(), _TRUNCATE);
         it->height = n->height;
         it->bonus = IsBonusDrop(n->type, n->name) ? 1 : 0;
+        if (n->type == "TreasureBag") strncpy_s(it->tag, HoradricCacheTag(n->code.c_str()).c_str(), _TRUNCATE);  // "A3: T10"
     } else {
         strncpy_s(it->name, info.name.c_str(), _TRUNCATE);
     }
@@ -386,15 +409,27 @@ static bool DescribeItem(const Process& proc, const AttribTable& attribs, const 
 static int BuildInventory(const Process& proc, const AcdTable& acds, const AttribTable& attribs,
                           const SnoTable& sno, const ItemNameTable& names,
                           std::vector<ItemSnapshot>* out, std::vector<uint32_t>* groupIds,
-                          std::vector<ItemSnapshot>* stash = nullptr) {
+                          std::vector<ItemSnapshot>* stash = nullptr,
+                          std::unordered_set<uint32_t>* annIds = nullptr,
+                          const std::unordered_set<uint32_t>* armoryIds = nullptr) {
     out->clear();
     groupIds->clear();
     if (stash != nullptr) stash->clear();
+    if (annIds != nullptr) annIds->clear();
     int unresolved = 0;
     std::vector<AcdItemRecord> placed;
     acds.ReadPlaced(proc, &placed);
+    std::unordered_map<uint32_t, uint8_t> gemRank;  // parent item's ACD id -> rank of the legendary gem in it
     for (const AcdItemRecord& r : placed) {
+        if (annIds != nullptr && r.annId != 0 && r.annId != 0xFFFFFFFFu) annIds->insert(r.annId);  // what the Armory refers to
         const SnoInfo* info = sno.Find(r.sno);
+        if (r.location == kItemLocationSocket && info != nullptr && r.parentAcd != 0 && r.parentAcd != 0xFFFFFFFFu &&
+            info->name.find("Unique_Gem") != std::string::npos) {
+            groupIds->push_back(r.attribGroup);  // the rank is an attribute of the gem: its group must be located too
+            uint32_t rank = 0;
+            if (attribs.Get(proc, r.attribGroup, kAttrJewelRank, &rank) == AttribTable::Result::Found && rank > 0)
+                gemRank[r.parentAcd] = static_cast<uint8_t>(std::min<uint32_t>(rank, 255));
+        }
         const bool inStash = r.location == kItemLocationStash;
         if (info == nullptr || info->kind != "Item" || (r.location > 13 && !inStash)) continue;
         if (inStash && stash == nullptr) continue;
@@ -404,7 +439,18 @@ static int BuildInventory(const Process& proc, const AcdTable& acds, const Attri
         it.location = static_cast<uint8_t>(r.location);
         it.gridX = static_cast<uint8_t>(std::clamp(r.x, 0, 255));
         it.gridY = static_cast<uint8_t>(std::clamp(r.y, 0, 255));
+        it.armory = armoryIds != nullptr && armoryIds->count(r.annId) ? 1 : 0;
         (inStash ? stash : out)->push_back(it);
+    }
+    if (!gemRank.empty()) {
+        auto mark = [&gemRank](std::vector<ItemSnapshot>& list) {
+            for (ItemSnapshot& it : list) {
+                const auto g = gemRank.find(static_cast<uint32_t>(it.id));
+                if (g != gemRank.end()) it.gemRank = g->second;
+            }
+        };
+        mark(*out);
+        if (stash != nullptr) mark(*stash);
     }
     std::sort(out->begin(), out->end(), [](const ItemSnapshot& a, const ItemSnapshot& b) {
         const int ka = a.location == kItemLocationBackpack ? 100 : a.location;  // equipped first
@@ -729,6 +775,147 @@ static int WatchNearby(const Process& proc, const std::filesystem::path& snoPath
     return 0;
 }
 
+// Research recorder (--elites-log [--radius R] [--seconds N] [--interval S] [--elites-all]): every S seconds (default 1)
+// one row per monster within R world units of the player whose ACD quality is not "normal" (champions, rares, their
+// minions, bosses; --elites-all: every monster), with ALL it has: the actor's position, its whole attribute group,
+// and the raw ACD and actor records as hex ("=" when unchanged since that monster's previous row, to keep the file
+// small). Written to dumps/elites_<time>.tsv. Meant for finding what tells illusions and other copies from the real
+// monster: record a fight against an Illusionist, then compare the rows of the copies with the original offline
+// (attribute names: analysis/attributes.tsv).
+static int RecordElites(const Process& proc, const std::filesystem::path& snoPath, double seconds, double radius,
+                        double interval, bool allMonsters) {
+    SnoTable sno;
+    if (!LoadSno(snoPath, &sno)) return 1;
+    uint64_t base = 0;
+    int votes = 0;
+    if (!ActorList::FindBase(proc, &base, &votes, true)) {
+        std::print(stderr, "actor array not found (in menus? try again in-world)\n");
+        return 1;
+    }
+    ActorList list;
+    list.setBase(base);
+    std::vector<RawActor> raw;
+    if (!list.Read(proc, &raw)) std::print(stderr, "warning: the actor list is not readable\n");
+    const std::unordered_set<uint32_t> snoIds = sno.Ids();
+    AcdTable acds;
+    acds.Discover(proc, raw, &snoIds, false);
+    AttribTable attribs;
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    const std::filesystem::path out = ExeDir() / "dumps" /
+        std::format("elites_{:04}{:02}{:02}_{:02}{:02}{:02}.tsv", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::error_code ec;
+    std::filesystem::create_directories(out.parent_path(), ec);
+    File file = OpenFile(out, L"wb");
+    if (!file) {
+        std::print(stderr, "cannot write {}\n", Utf8(out));
+        return 1;
+    }
+    fputs("# t\tslot\tacd\tsno\tname\tquality\tdead\tdist\tx\tz\ty\tgroup\thp\thp_max\tattrs (index[:modifier]=hex, floats are bits)\tacd_record_hex\tactor_record_hex\n", file);
+    std::print("recording monsters with quality > normal within {:.0f} units, every {:.1f} s for {:.0f} s -> {}\n", radius,
+               interval, seconds, Utf8(out));
+
+    static const char kHex[] = "0123456789abcdef";
+    auto hex = [](const std::vector<uint8_t>& v) {
+        std::string s(v.size() * 2, '0');
+        for (size_t i = 0; i < v.size(); ++i) {
+            s[i * 2] = kHex[v[i] >> 4];
+            s[i * 2 + 1] = kHex[v[i] & 15];
+        }
+        return s;
+    };
+    struct Last { std::string acd, actor; };
+    std::unordered_map<uint32_t, Last> last;  // acd id -> the hex of its previous row
+    ULONGLONG lastDiscover = 0;
+    const ULONGLONG t0 = GetTickCount64();
+    size_t rows = 0;
+    while (GetTickCount64() - t0 < static_cast<ULONGLONG>(seconds * 1000.0)) {
+        const ULONGLONG tickStart = GetTickCount64();
+        raw.clear();
+        if (list.Read(proc, &raw)) {
+            const RawActor* player = nullptr;
+            for (const RawActor& a : raw) {
+                const SnoInfo* info = sno.Find(a.sno);
+                if (info != nullptr && info->kind == "Player" && a.hasAcd()) {
+                    player = &a;
+                    break;
+                }
+            }
+            if (player != nullptr) {
+                struct Cand { const RawActor* a; const SnoInfo* info; uint32_t quality; double dist; AcdItemRecord rec; std::vector<AttribEntry> es; AttribTable::Result res; };
+                std::vector<Cand> cands;
+                for (const RawActor& a : raw) {
+                    const SnoInfo* info = sno.Find(a.sno);
+                    if (info == nullptr || info->kind != "Monster" || !a.hasAcd()) continue;
+                    const double d = std::hypot(a.x - player->x, a.z - player->z);
+                    if (d > radius) continue;
+                    uint32_t q = 0xFFFFFFFF;
+                    const bool haveQ = acds.Quality(proc, a.acd, &q);
+                    if (haveQ && q == static_cast<uint32_t>(MonsterQuality::Normal) && !allMonsters) continue;
+                    Cand c{&a, info, q, d, {}, {}, AttribTable::Result::Unresolved};
+                    if (acds.ReadItem(proc, a.acd, &c.rec) && c.rec.attribGroup != 0)
+                        c.res = attribs.Enumerate(proc, c.rec.attribGroup, &c.es);
+                    cands.push_back(std::move(c));
+                }
+                // groups no known attribute block holds yet: one scan for all of them (a few seconds, rarely)
+                std::vector<uint32_t> missing;
+                for (const Cand& c : cands)
+                    if (c.res == AttribTable::Result::Unresolved && c.rec.attribGroup != 0) missing.push_back(c.rec.attribGroup);
+                if (!missing.empty() && GetTickCount64() - lastDiscover > 3000) {
+                    attribs.Discover(proc, missing, false);
+                    lastDiscover = GetTickCount64();
+                    for (Cand& c : cands)
+                        if (c.res == AttribTable::Result::Unresolved && c.rec.attribGroup != 0)
+                            c.res = attribs.Enumerate(proc, c.rec.attribGroup, &c.es);
+                }
+                const double t = static_cast<double>(GetTickCount64() - t0) / 1000.0;
+                std::unordered_set<uint32_t> present;
+                for (Cand& c : cands) {
+                    present.insert(c.a->acd);
+                    std::sort(c.es.begin(), c.es.end(), [](const AttribEntry& l, const AttribEntry& r) {
+                        return l.index != r.index ? l.index < r.index : l.modifier < r.modifier;
+                    });
+                    std::string attrs;
+                    float hp = 0.f, hpMax = 0.f;
+                    for (const AttribEntry& e : c.es) {
+                        if (!attrs.empty()) attrs += ' ';
+                        if (e.modifier == kAttribNoModifier) attrs += std::format("{}={:X}", e.index, e.value);
+                        else attrs += std::format("{}:{}={:X}", e.index, e.modifier, e.value);
+                        if (e.modifier == kAttribNoModifier) {
+                            if (e.index == kAttrHitpointsCur) memcpy(&hp, &e.value, 4);
+                            else if (e.index == kAttrHitpointsMaxTotal) memcpy(&hpMax, &e.value, 4);
+                        }
+                    }
+                    std::vector<uint8_t> acdRec(kAcdStride), actorRec(kActorStride);
+                    std::string acdHex = acds.ReadRaw(proc, c.a->acd, acdRec.data()) ? hex(acdRec) : "?";
+                    std::string actorHex =
+                        proc.Read(base + static_cast<uint64_t>(c.a->slot) * kActorStride, actorRec.data(), actorRec.size()) ? hex(actorRec) : "?";
+                    Last& l = last[c.a->acd];
+                    const bool sameAcd = acdHex == l.acd, sameActor = actorHex == l.actor;
+                    std::string line = std::format("{:.2f}\t{}\t{:08X}\t{}\t{}\t{}\t{}\t{:.1f}\t{:.2f}\t{:.2f}\t{:.2f}\t{}\t{:.0f}\t{:.0f}\t{}\t{}\t{}\n",
+                                                   t, c.a->slot, c.a->acd, c.a->sno, c.info->name,
+                                                   c.quality == 0xFFFFFFFF ? -1 : static_cast<int>(c.quality), c.a->dead ? 1 : 0,
+                                                   c.dist, c.a->x, c.a->z, c.a->y, c.rec.attribGroup, hp, hpMax, attrs,
+                                                   sameAcd ? "=" : acdHex, sameActor ? "=" : actorHex);
+                    fputs(line.c_str(), file);
+                    l.acd = std::move(acdHex);
+                    l.actor = std::move(actorHex);
+                    ++rows;
+                }
+                for (auto it = last.begin(); it != last.end();) it = present.count(it->first) ? std::next(it) : last.erase(it);
+                fflush(file);
+                std::print("t={:7.1f} s  {} monsters in range, {} rows so far\n", t, cands.size(), rows);
+            }
+        }
+        const ULONGLONG took = GetTickCount64() - tickStart;
+        const auto wait = static_cast<ULONGLONG>(interval * 1000.0);
+        if (took < wait) Sleep(static_cast<DWORD>(wait - took));
+    }
+    std::print("done: {} rows in {}\n", rows, Utf8(out));
+    return 0;
+}
+
 // Why an actor is not on the minimap (mirrors ClassifyActor's rules).
 static const char* HiddenReason(const SnoInfo* info, const RawActor& a) {
     if (info == nullptr) return "unknown-sno";
@@ -840,6 +1027,13 @@ enum GameUi : size_t {
     kUiRiftNormalBar,              // the normal rift's progress bar (rift_container)
     kUiMinimap,                    // the game's minimap: the square its icons are placed in
     kUiInventoryBkgrnd,            // the inventory's background: visible whenever the inventory is shown
+    kUiCubeDialog,                 // Kanai's Cube (visible = open) and its transmute button
+    kUiCubeTransmute,
+    kUiCubeRecipes,                // the recipe pages dialog: fill button, page arrows, page number
+    kUiCubeFill,
+    kUiCubeNext,
+    kUiCubePrev,
+    kUiCubePageNumber,
     kUiCount,
 };
 
@@ -875,6 +1069,13 @@ static std::vector<std::string> GameUiPaths() {
     p.push_back(rift + "rift_container.rift_progress_bar");
     p.push_back("Root.NormalLayer.minimap_dialog_backgroundScreen.minimap_dialog_pve.minimap_pve_arrow_region");
     p.push_back("Root.NormalLayer.inventory_dialog_mainPage.inventory_bkgrnd");
+    p.push_back("Root.NormalLayer.vendor_dialog_mainPage.transmute_dialog");
+    p.push_back("Root.NormalLayer.vendor_dialog_mainPage.transmute_dialog.LayoutRoot.transmute_button");
+    p.push_back("Root.NormalLayer.Kanais_Recipes_main.LayoutRoot");
+    p.push_back("Root.NormalLayer.Kanais_Recipes_main.LayoutRoot.button_fill_currencies");
+    p.push_back("Root.NormalLayer.Kanais_Recipes_main.LayoutRoot.PageControls.page_next");
+    p.push_back("Root.NormalLayer.Kanais_Recipes_main.LayoutRoot.PageControls.page_previous");
+    p.push_back("Root.NormalLayer.Kanais_Recipes_main.LayoutRoot.PageControls.page_number");
     return p;
 }
 
@@ -928,6 +1129,24 @@ static void ReadGameUi(const Process& proc, const UiControls& ui, UiLayout* out)
         const UiControlState confirm = ui.Read(proc, kUiConfirm);
         out->confirmOpen = confirm.visible;
         if (out->confirmOpen) out->confirmOk = ui.Read(proc, kUiConfirmOk).rect;
+    }
+    // Kanai's Cube: the dialog and its recipe pages. The page shown is told by 8 bytes of the page number control
+    // (measured; the text itself is not readable), see analysis/ENGINE_MINING.md.
+    out->cubeOpen = ui.Read(proc, kUiCubeDialog).visible;
+    if (out->cubeOpen) {
+        out->cubeTransmuteButton = ui.Read(proc, kUiCubeTransmute).rect;
+        out->cubeRecipesOpen = ui.Read(proc, kUiCubeRecipes).visible;
+        if (out->cubeRecipesOpen) {
+            out->cubeFillButton = ui.Read(proc, kUiCubeFill).rect;
+            out->cubePageNext = ui.Read(proc, kUiCubeNext).rect;
+            out->cubePagePrev = ui.Read(proc, kUiCubePrev).rect;
+            uint32_t sig[2] = {};
+            static_assert(sizeof(float) == sizeof(uint32_t));
+            float raw[2] = {};
+            if (ui.ReadFloats(proc, kUiCubePageNumber, 0xAA0, raw, 2)) std::memcpy(sig, raw, sizeof(sig));
+            out->cubePageSig[0] = sig[0];
+            out->cubePageSig[1] = sig[1];
+        }
     }
     const UiControlState backpack = ui.Read(proc, kUiBackpack);
     // The backpack control's own visible flag was seen staying clear while the inventory was open (mid-session), so
@@ -1055,6 +1274,39 @@ static DWORD WINAPI WalletScanThread(LPVOID param) {
     auto* job = static_cast<WalletScanJob*>(param);
     const int found = job->table->Discover(*job->proc);
     std::print("wallet table: {} found\n", found);
+    job->busy = false;
+    return 0;
+}
+
+// Looks for Kanai's Cube data (a full memory pass, ~6 s) off the publish loop.
+struct CubeScanJob {
+    const Process* proc;
+    CubeTable* table;
+    const std::unordered_set<uint32_t>* legendary;
+    std::atomic<bool> busy;
+};
+
+static DWORD WINAPI CubeScanThread(LPVOID param) {
+    auto* job = static_cast<CubeScanJob*>(param);
+    const int found = job->table->Discover(*job->proc, *job->legendary);
+    std::print("kanai cube: {} list(s) found\n", found);
+    job->busy = false;
+    return 0;
+}
+
+// Looks for the Armory loadout tables (a full memory pass, ~6 s) off the publish loop.
+struct ArmoryScanJob {
+    const Process* proc;
+    ArmoryTable* table;
+    std::unordered_set<uint32_t> known;  // AnnIds of our items; set by the loop only while !busy
+    std::atomic<bool> busy;
+};
+
+static DWORD WINAPI ArmoryScanThread(LPVOID param) {
+    auto* job = static_cast<ArmoryScanJob*>(param);
+    const int found = job->table->Discover(*job->proc, job->known);
+    if (found < 0) std::print("armory loadouts: {} runs matched the shape, too many to be loadouts - ignored\n", -found);
+    else std::print("armory loadouts: {} table(s) found\n", found);
     job->busy = false;
     return 0;
 }
@@ -1264,6 +1516,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
     // rescan below refreshes the block list without stalling the dots.
     std::vector<ItemSnapshot> inventory, stash;
     std::unordered_map<uint32_t, ItemSnapshot> groundCache;  // acd id -> described ground item
+    std::unordered_map<uint32_t, uint32_t> groundAnn;        // acd id -> AnnId (what the Armory loadouts refer to)
     std::vector<uint32_t> itemGroups;  // attribute group ids of the current inventory + stash
     std::vector<uint32_t> hpGroups;    // elites whose life attribute is in no known block yet
     uint32_t effectGroupMissing = 0;   // the player's attribute group is in no known block yet
@@ -1309,6 +1562,20 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
     JoinOnExit walletThread;
     WalletSnapshot wallet;
     ULONGLONG walletAt = 0, walletScanAt = 0;
+    // Armory loadouts: tables found by shape in the background, re-read with every inventory refresh
+    ArmoryTable armory;
+    ArmoryScanJob armoryJob{&proc, &armory, {}, false};
+    JoinOnExit armoryThread;
+    std::unordered_set<uint32_t> ownAnnIds, armoryIds;
+    ULONGLONG armoryScanAt = 0;
+    bool armoryFound = false;
+    // Kanai's Cube: the active powers, read with the inventory; the list they sit behind is found by shape in the background
+    const std::unordered_set<uint32_t> legendaryGbids = itemNames.LegendaryGbids();
+    CubeTable cubeTable;
+    CubeScanJob cubeJob{&proc, &cubeTable, &legendaryGbids, false};
+    JoinOnExit cubeThread;
+    CubeSnapshot cube;
+    ULONGLONG cubeScanAt = 0;
     ULONGLONG unresolvedSince = 0;
     ULONGLONG itemScanAt = 0;
     // starts a background scan: ACD blocks (if actorsToo), attribute blocks, and
@@ -1470,11 +1737,44 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
             statSince = GetTickCount64();
         }
         if (ok) {
-            if (acds.baseCount() > 0 && GetTickCount64() - inventoryAt >= (snap.ui.salvageOpen ? 200u : 1000u)) {
+            if (acds.baseCount() > 0 && GetTickCount64() - inventoryAt >= (snap.ui.salvageOpen || snap.ui.cubeOpen ? 200u : 1000u)) {
                 const int itemsUnresolved = BuildInventory(proc, acds, attribs, sno, itemNames,
-                                                           &inventory, &itemGroups, &stash);
+                                                           &inventory, &itemGroups, &stash, &ownAnnIds, &armoryIds);
                 healthItemsUnresolved = itemsUnresolved;
                 inventoryAt = GetTickCount64();
+                // the loadouts the items above were just marked with (one refresh behind); not found or moved:
+                // search again, rarely when there are none (an account without loadouts costs a pass each time)
+                std::unordered_set<uint32_t> fresh;
+                armoryFound = armory.Read(proc, ownAnnIds, &fresh);
+                armoryIds.swap(fresh);
+                if (!armoryFound && !armoryJob.busy && ownAnnIds.size() >= kArmoryNeedKnown &&
+                    (armoryScanAt == 0 || inventoryAt - armoryScanAt > (armory.bogus() ? 600000u : 60000u))) {
+                    armoryScanAt = inventoryAt;
+                    if (armoryThread.h != nullptr) {
+                        WaitForSingleObject(armoryThread.h, INFINITE);  // finished (!busy)
+                        CloseHandle(armoryThread.h);
+                        armoryThread.h = nullptr;
+                    }
+                    armoryJob.known = ownAnnIds;
+                    armoryJob.busy = true;
+                    armoryThread.h = CreateThread(nullptr, 0, ArmoryScanThread, &armoryJob, 0, nullptr);
+                    if (armoryThread.h == nullptr) armoryJob.busy = false;
+                }
+                // Kanai's Cube: an empty cube has no list to recognise, so look again now and then (not too often)
+                if (!cubeTable.Read(proc, legendaryGbids, itemNames, &cube)) {
+                    cube = CubeSnapshot{};
+                    if (!cubeJob.busy && !legendaryGbids.empty() && (cubeScanAt == 0 || inventoryAt - cubeScanAt > 60000)) {
+                        cubeScanAt = inventoryAt;
+                        if (cubeThread.h != nullptr) {
+                            WaitForSingleObject(cubeThread.h, INFINITE);  // finished (!busy)
+                            CloseHandle(cubeThread.h);
+                            cubeThread.h = nullptr;
+                        }
+                        cubeJob.busy = true;
+                        cubeThread.h = CreateThread(nullptr, 0, CubeScanThread, &cubeJob, 0, nullptr);
+                        if (cubeThread.h == nullptr) cubeJob.busy = false;
+                    }
+                }
                 // first read finds no attribute blocks yet; afterwards rescan at most every 10 s
                 if (itemsUnresolved > 0 && !acdJob.busy &&
                     (itemScanAt == 0 || inventoryAt - itemScanAt > 10000)) {
@@ -1571,11 +1871,15 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                     }
                 }
                 snap.wallet = wallet;
+                snap.cube = cube;
             }
             // items lying on the ground (actors linked to an item ACD): legendary/set
             // and bonus drops - the overlay's drop log and world labels. Described
             // once per item, then cached.
-            if (groundCache.size() > 4096) groundCache.clear();
+            if (groundCache.size() > 4096) {
+                groundCache.clear();
+                groundAnn.clear();
+            }
             std::unordered_map<uint64_t, const ItemSnapshot*> groundByActor;  // actor id -> item
             for (const RawActor& a : raw) {
                 const SnoInfo* info = sno.Find(a.sno);
@@ -1588,9 +1892,13 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                         continue;  // not resolvable yet - retry next tick
                     it.location = kItemLocationGround;
                     cached = groundCache.emplace(a.acd, it).first;
+                    groundAnn[a.acd] = r.annId;
                 }
+                const auto ann = groundAnn.find(a.acd);
+                cached->second.armory = ann != groundAnn.end() && armoryIds.count(ann->second) ? 1 : 0;  // loadouts change
                 const ItemSnapshot& it = cached->second;
-                if (it.rarity != ItemRarity::Legendary && it.rarity != ItemRarity::Set && !it.bonus) continue;
+                // an item of a loadout is worth a label whatever it is: you dropped it, or it was dropped by accident
+                if (it.rarity != ItemRarity::Legendary && it.rarity != ItemRarity::Set && !it.bonus && !it.armory) continue;
                 groundByActor[a.id] = &it;
                 if (snap.itemCount < kMaxItems) snap.items[snap.itemCount++] = it;
                 else if (snap.health.itemsDropped < 0xFFFF) ++snap.health.itemsDropped;
@@ -1607,6 +1915,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                 s.itemFlags = static_cast<uint8_t>((it.ancient ? kItemFlagAncient : 0) |
                                                    (it.primal ? kItemFlagPrimal : 0) |
                                                    (it.bonus ? kItemFlagBonus : 0) |
+                                                   (it.armory ? kItemFlagArmory : 0) |
                                                    (it.identified ? 0 : kItemFlagUnidentified));
             }
             // the open stash tab's items (for their badges)
@@ -1699,7 +2008,12 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
 }
 
 // One-shot: equipped + backpack items (what the overlay's Items panel shows).
-static int DumpItems(const Process& proc, const std::filesystem::path& snoPath) {
+static void ArmoryProbe(const Process& proc, const std::vector<AcdItemRecord>& placed, const SnoTable& sno);
+static void CubeProbe(const Process& proc, const AcdTable& acds, const AttribTable& attribs,
+                      const std::vector<AcdItemRecord>& placed, const SnoTable& sno, const std::filesystem::path& gbidPath);
+
+static int DumpItems(const Process& proc, const std::filesystem::path& snoPath, bool armoryScan = false,
+                     bool cubeScan = false) {
     SnoTable sno;
     if (!LoadSno(snoPath, &sno)) return 1;
     uint64_t base = 0;
@@ -1722,19 +2036,272 @@ static int DumpItems(const Process& proc, const std::filesystem::path& snoPath) 
     AttribTable attribs;
     BuildInventory(proc, acds, attribs, sno, itemNames, &items, &groups);  // collects group ids
     attribs.Discover(proc, groups, true);
-    const int unresolved = BuildInventory(proc, acds, attribs, sno, itemNames, &items, &groups);
+    std::unordered_set<uint32_t> ownAnn, armoryIds;
+    (void)BuildInventory(proc, acds, attribs, sno, itemNames, &items, &groups, nullptr, &ownAnn);
+    ArmoryTable armoryTable;
+    const int armoryTables = armoryTable.Discover(proc, ownAnn);
+    (void)armoryTable.Read(proc, ownAnn, &armoryIds);  // none: nothing is marked
+    const int unresolved = BuildInventory(proc, acds, attribs, sno, itemNames, &items, &groups, nullptr, &ownAnn, &armoryIds);
+    std::print("armory: {} loadout table(s), {} item ids\n", armoryTables, armoryIds.size());
     std::print("{} items (equipped + backpack){}:\n", items.size(),
                unresolved ? std::format(", {} without attributes", unresolved) : std::string());
     for (const ItemSnapshot& it : items) {
         const std::string where = it.location == kItemLocationBackpack
                                       ? std::format("{} r{} c{}", ItemLocationName(it.location), it.gridY, it.gridX)
                                       : std::string(ItemLocationName(it.location));
-        std::print("  {:<17} {:<32} {:<9}{}{}{}\n", where, it.name, RarityName(it.rarity),
+        std::print("  {:<17} {:<32} {:<9}{}{}{}", where, it.name, RarityName(it.rarity),
                    it.primal ? " PRIMAL" : it.ancient ? " ancient" : "",
                    it.augmentRank ? std::format(" augment {} (+{} main stat)", it.augmentRank, it.augmentRank * 5) : "",
                    it.identified ? (it.stack ? std::format("  x{}", it.stack) : std::string()) : "  [unidentified]");
+        std::print("{}{}{}\n", it.armory ? "  [armory]" : "", it.gemRank ? std::format("  gem rank {}", it.gemRank) : std::string(),
+                   it.tag[0] ? std::format("  [{}]", it.tag) : std::string());
+    }
+
+    if (armoryScan || cubeScan) {
+        std::vector<AcdItemRecord> placed;
+        acds.ReadPlaced(proc, &placed);
+        if (armoryScan) ArmoryProbe(proc, placed, sno);
+        if (cubeScan) {
+            CubeProbe(proc, acds, attribs, placed, sno, snoPath.parent_path() / "items_gbid.tsv");
+            const std::unordered_set<uint32_t> legendary = itemNames.LegendaryGbids();
+            CubeTable cubeTable;
+            const int lists = cubeTable.Discover(proc, legendary);
+            CubeSnapshot c;
+            const bool ok = cubeTable.Read(proc, legendary, itemNames, &c);
+            std::print("\nkanai cube (reader): {} list(s); active powers: ", lists);
+            for (int i = 0; i < kCubeSlots; ++i)
+                std::print("{}{}", i ? ", " : "", ok ? (c.name[i][0] ? c.name[i] : "(empty)") : "-");
+            std::print("\n");
+        }
     }
     return 0;
+}
+
+// Research (--armory-scan): the Armory keeps its loadouts in the player data block (TurboHUD: ten sets, each a table of
+// entries whose first dword is the item's AnnId = ACD record +0x88). Find where the AnnIds of our items sit at a regular
+// spacing, and print each such table with the items its entries resolve to.
+static void ArmoryProbe(const Process& proc, const std::vector<AcdItemRecord>& placed, const SnoTable& sno) {
+    std::unordered_map<uint32_t, const AcdItemRecord*> byAnn;
+    for (const AcdItemRecord& r : placed)
+        if (r.annId != 0 && r.annId != 0xFFFFFFFFu) byAnn.emplace(r.annId, &r);
+    auto describe = [&](uint32_t v) {
+        const auto f = byAnn.find(v);
+        if (f == byAnn.end()) return std::string("-");
+        const SnoInfo* info = sno.Find(f->second->sno);
+        return std::format("{} {}", ItemLocationName(static_cast<uint8_t>(f->second->location)), info ? info->name : std::string("?"));
+    };
+    {  // the tables the reader itself accepts (ArmoryTable), entry by entry
+        std::unordered_set<uint32_t> known;
+        for (const auto& [ann, rec] : byAnn) known.insert(ann);
+        ArmoryTable table;
+        const int n = table.Discover(proc, known);
+        std::print("\nArmoryTable: {} table(s)\n", n);
+        for (uint64_t s : table.Starts()) {
+            std::print("  0x{:X}:", s);
+            for (size_t k = 0; k < kArmoryEntries; ++k) {
+                uint32_t v = 0;
+                (void)proc.Read(s + k * kArmoryEntryStride, &v);  // unreadable: shown as 0
+                const std::string d = describe(v);
+                std::print(" {}", d == "-" ? std::string(v == 0xFFFFFFFFu ? "_" : "?") : d);
+            }
+            std::print("\n");
+        }
+    }
+    std::vector<uint64_t> hits;
+    constexpr size_t kChunk = 1u << 20;
+    std::vector<uint8_t> buf(kChunk + 4);
+    for (const RegionInfo& reg : proc.Regions(MEM_PRIVATE)) {
+        for (uint64_t off = 0; off < reg.size; off += kChunk) {
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(kChunk + 4, reg.size - off));
+            if (!proc.Read(reg.base + off, buf.data(), n)) continue;  // unreadable chunk: skip
+            for (size_t i = 0; i + 4 <= n && i < kChunk; i += 4) {
+                uint32_t v;
+                std::memcpy(&v, &buf[i], 4);
+                if (v != 0 && byAnn.contains(v)) hits.push_back(reg.base + off + i);
+            }
+        }
+    }
+    std::sort(hits.begin(), hits.end());
+    std::print("\narmory scan: {} AnnId occurrences of {} items; tables with >= 5 hits within 0x2A0 bytes:\n", hits.size(),
+               byAnn.size());
+    constexpr uint64_t kEntry = 0x30;
+    size_t i = 0;
+    int shown = 0;
+    while (i < hits.size() && shown < 60) {
+        size_t j = i;
+        while (j < hits.size() && hits[j] - hits[i] < 0x2A0) ++j;
+        if (j - i >= 5) {
+            const uint64_t start = hits[i] - 2 * kEntry;
+            std::print("  table at 0x{:X}:", start);
+            for (int e = 0; e < 14; ++e) {
+                uint32_t v = 0;
+                if (!proc.Read(start + (e + 2) * kEntry, &v)) break;
+                const std::string d = describe(v);
+                std::print(" {}", d == "-" ? std::string(v == 0xFFFFFFFFu ? "_" : "?") : d.substr(0, d.find(' ')));
+            }
+            std::print("\n");
+            ++shown;
+            i = j;
+        } else {
+            ++i;
+        }
+    }
+    if (shown == 0) std::print("  none\n");
+}
+
+// Research (--cube-scan): (1) gems socketed into gear - the gem's ACD record names its parent item (+0x150) and a
+// legendary gem carries its rank in Jewel_Rank; (2) the list of items whose power Kanai's Cube has extracted: TurboHUD
+// reads 512 item SNO ids (0xFFFFFFFF = empty) from the player data block, so find runs of item SNOs in memory.
+static void CubeProbe(const Process& proc, const AcdTable& acds, const AttribTable& attribs,
+                      const std::vector<AcdItemRecord>& placed, const SnoTable& sno, const std::filesystem::path& gbidPath) {
+    auto nameOf = [&](uint32_t snoId) {
+        const SnoInfo* info = sno.Find(snoId);
+        return info ? info->name : std::string("?");
+    };
+    // every item ACD record, whatever its location (a socketed gem is not "placed")
+    std::vector<AcdItemRecord> all;
+    std::vector<std::vector<uint32_t>> socketWords;
+    std::unordered_map<uint32_t, const AcdItemRecord*> byAcd;
+    {
+        std::vector<uint8_t> buf(64 * kAcdStride);
+        for (uint64_t base : acds.GetBases())
+            for (uint32_t first = 0; first < 4096; first += 64) {
+                if (!proc.Read(base + static_cast<uint64_t>(first) * kAcdStride, buf.data(), buf.size())) continue;
+                for (uint32_t k = 0; k < 64; ++k) {
+                    AcdItemRecord r;
+                    if (!DecodeAcdItem(buf.data() + static_cast<size_t>(k) * kAcdStride, first + k, &r)) continue;
+                    const SnoInfo* info = sno.Find(r.sno);
+                    if (info == nullptr || info->kind != "Item") continue;
+                    all.push_back(r);
+                    if (r.location == 20) {  // in a socket: keep the raw record to find the field naming the parent
+                        std::vector<uint32_t> w(kAcdStride / 4);
+                        std::memcpy(w.data(), buf.data() + static_cast<size_t>(k) * kAcdStride, kAcdStride);
+                        socketWords.push_back(std::move(w));
+                    }
+                }
+            }
+        for (const AcdItemRecord& r : all) byAcd.emplace(r.acd, &r);
+    }
+    std::map<int, int> locs;
+    for (const AcdItemRecord& r : all) ++locs[r.location];
+    std::print("\nitem ACD records: {} (placed {}); by location code:", all.size(), placed.size());
+    for (const auto& [loc, n] : locs) std::print(" {}:{}", loc, n);
+    {  // which dword of a socketed gem's record equals the ACD id of some other item?
+        std::unordered_set<uint32_t> acdIds;
+        for (const AcdItemRecord& r : all)
+            if (r.location != 20) acdIds.insert(r.acd);
+        std::map<size_t, int> votes;
+        for (const auto& w : socketWords)
+            for (size_t i = 1; i < w.size(); ++i)
+                if (acdIds.count(w[i])) ++votes[i];
+        std::print("\n{} socketed gem records; record offsets that hold the ACD id of another item (offset: gems):", socketWords.size());
+        for (const auto& [i, n] : votes) std::print(" +0x{:X}:{}", i * 4, n);
+        std::print("\n");
+    }
+    std::print("\nsocketed items (ACD +0x120 = parent item):\n");
+    int shown = 0;
+    for (const AcdItemRecord& r : all) {
+        if (r.parentAcd == 0 || r.parentAcd == 0xFFFFFFFFu) continue;
+        const auto p = byAcd.find(r.parentAcd);
+        if (p == byAcd.end()) continue;  // not a link to an item we know
+        std::print("  loc {:>3} {:<36} -> {} (loc {})", r.location, nameOf(r.sno), nameOf(p->second->sno), p->second->location);
+        for (uint32_t idx = 1398; idx <= 1410; ++idx) {  // Jewel_Rank is 1398 in the 2.6.10 list, live +5
+            uint32_t v = 0;
+            if (attribs.Get(proc, r.attribGroup, idx, &v) == AttribTable::Result::Found) std::print(" [{}={}]", idx, v);
+        }
+        std::print("\n");
+        if (++shown >= 40) break;
+    }
+    if (shown == 0) std::print("  none\n");
+
+    // TurboHUD's list (+38200 of its player data block): 512 dwords, 0xFFFFFFFF = empty, in the order of extraction.
+    // The ids may be item SNOs or item GBIDs (TurboHUD resolves them through its item table), so try both.
+    std::unordered_map<uint32_t, std::string> bySno, byGbid;  // legendary and set items only
+    for (uint32_t id : sno.Ids()) {
+        const SnoInfo* info = sno.Find(id);
+        if (info != nullptr && info->kind == "Item" &&
+            (info->name.find("unique") != std::string::npos || info->name.find("_set_") != std::string::npos))
+            bySno.emplace(id, info->name);
+    }
+    {
+        File f = OpenFile(gbidPath, L"rb");
+        char line[1024];
+        while (f != nullptr && fgets(line, sizeof(line), f) != nullptr) {
+            // gbid, sno, type, code, name, set_gbid, width, height (tab separated)
+            std::vector<std::string> col;
+            std::string cur;
+            for (const char* c = line; *c != '\0' && *c != '\n' && *c != '\r'; ++c) {
+                if (*c == '\t') {
+                    col.push_back(cur);
+                    cur.clear();
+                } else {
+                    cur += *c;
+                }
+            }
+            col.push_back(cur);
+            if (col.size() < 5 || col[3].rfind("Unique", 0) != 0) continue;  // legendary and set items have a Unique_ code
+            const unsigned long gbid = strtoul(col[0].c_str(), nullptr, 10);
+            if (gbid != 0) byGbid.emplace(static_cast<uint32_t>(gbid), col[4]);
+        }
+    }
+    constexpr size_t kChunk = 1u << 20;
+    std::vector<uint8_t> buf(kChunk + 4);
+    std::vector<uint64_t> hitsSno, hitsGbid;
+    for (const RegionInfo& reg : proc.Regions(MEM_PRIVATE)) {
+        for (uint64_t off = 0; off < reg.size; off += kChunk) {
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(kChunk + 4, reg.size - off));
+            if (!proc.Read(reg.base + off, buf.data(), n)) continue;  // unreadable chunk: skip
+            for (size_t i = 0; i + 4 <= n && i < kChunk; i += 4) {
+                uint32_t v;
+                std::memcpy(&v, &buf[i], 4);
+                if (v == 0 || v == 0xFFFFFFFFu) continue;
+                if (bySno.contains(v)) hitsSno.push_back(reg.base + off + i);
+                if (byGbid.contains(v)) hitsGbid.push_back(reg.base + off + i);
+            }
+        }
+    }
+    auto report = [&](const char* label, std::vector<uint64_t>& hits, const std::unordered_map<uint32_t, std::string>& names) {
+        std::sort(hits.begin(), hits.end());
+        std::print("\ncube list as {}: {} dwords; windows of 512 dwords with >= 6 different ids and >= 100 empty slots:\n", label,
+                   hits.size());
+        size_t i = 0;
+        int runs = 0;
+        while (i < hits.size() && runs < 20) {
+            // the window of 512 dwords that starts at the first hit (the list may begin a few entries before it)
+            const uint64_t start = hits[i] >= 64 ? hits[i] - 64 : hits[i];
+            std::vector<uint32_t> w(512);
+            size_t j = i;
+            std::set<uint32_t> distinct;
+            if (proc.Read(start, w.data(), w.size() * 4)) {
+                for (; j < hits.size() && hits[j] < start + 2048; ++j) distinct.insert(w[(hits[j] - start) / 4]);
+            } else {
+                j = i + 1;
+            }
+            size_t empty = 0, descents = 0;
+            uint32_t prev = 0;
+            for (uint32_t v : w) {
+                empty += v == 0xFFFFFFFFu ? 1 : 0;
+                if (names.contains(v)) {
+                    if (v < prev) ++descents;
+                    prev = v;
+                }
+            }
+            if (distinct.size() >= 6 && empty >= 100) {
+                std::print("  at 0x{:X}: {} different ids, {} empty, {} out of order\n   ", start, distinct.size(), empty, descents);
+                int shown = 0;
+                for (uint32_t v : w)
+                    if (names.contains(v) && shown++ < 64) std::print(" {}", names.at(v));
+                std::print("\n");
+                ++runs;
+                i = j;
+            } else {
+                ++i;
+            }
+        }
+        if (runs == 0) std::print("  none\n");
+    };
+    report("item SNOs", hitsSno, bySno);
+    report("item GBIDs", hitsGbid, byGbid);
 }
 
 // --wallet: find the table of gold, blood shards and materials and print it (compare with the game's panel)
@@ -1991,7 +2558,7 @@ int main(int argc, char** argv) {
     bool trackPlayer = false;
     bool publish = false;
     bool dumpActors = false;
-    bool dumpItems = false;
+    bool dumpItems = false, armoryScan = false, cubeScan = false;
     bool dumpStacks = false;
     bool dumpWallet = false;
     std::string findValues, attrAnywhere;
@@ -2000,6 +2567,8 @@ int main(int argc, char** argv) {
     bool playerAttribs = false;
     bool nearby = false;
     double nearbyRadius = 60.0;
+    bool elitesLog = false, elitesAll = false;
+    double logInterval = 1.0;
     const char* uiFilter = nullptr;
     const char* uiWatch = nullptr;  // --ui-watch <substring>
     double publishSeconds = 0;  // 0 = forever
@@ -2013,6 +2582,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--publish")) publish = true;
         else if (!strcmp(argv[i], "--actors")) dumpActors = true;
         else if (!strcmp(argv[i], "--items")) dumpItems = true;
+        else if (!strcmp(argv[i], "--armory-scan")) dumpItems = armoryScan = true;
+        else if (!strcmp(argv[i], "--cube-scan")) dumpItems = cubeScan = true;
         else if (!strcmp(argv[i], "--stacks")) dumpStacks = true;
         else if (!strcmp(argv[i], "--wallet")) dumpWallet = true;
         else if (!strcmp(argv[i], "--find-values") && i + 1 < argc) findValues = argv[++i];
@@ -2021,6 +2592,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--affixes")) probeAffixes = true;
         else if (!strcmp(argv[i], "--player-attrs")) playerAttribs = true;
         else if (!strcmp(argv[i], "--nearby")) nearby = true;
+        else if (!strcmp(argv[i], "--elites-log")) elitesLog = true;
+        else if (!strcmp(argv[i], "--elites-all")) elitesAll = true;
+        else if (!strcmp(argv[i], "--interval") && i + 1 < argc) logInterval = std::clamp(atof(argv[++i]), 0.2, 30.0);
         else if (!strcmp(argv[i], "--radius") && i + 1 < argc) nearbyRadius = std::clamp(atof(argv[++i]), 5.0, 500.0);
         else if (!strcmp(argv[i], "--ui") && i + 1 < argc) uiFilter = argv[++i];
         else if (!strcmp(argv[i], "--ui-watch") && i + 1 < argc) uiWatch = argv[++i];
@@ -2081,13 +2655,15 @@ int main(int argc, char** argv) {
 
         const std::filesystem::path sno = snoPath != nullptr ? std::filesystem::path(snoPath) : DefaultSnoPath();
         if (dumpActors) return DumpActors(*proc, sno);
-        if (dumpItems) return DumpItems(*proc, sno);
+        if (dumpItems) return DumpItems(*proc, sno, armoryScan, cubeScan);
         if (dumpStacks) return DumpStacks(*proc, sno);
         if (dumpWallet) return DumpWallet(*proc);
         if (!findValues.empty()) return FindValues(*proc, findValues);
         if (!attrAnywhere.empty()) return AttrAnywhere(*proc, attrAnywhere);
         if (dumpScenes) return DumpScenes(*proc, sno);
         if (probeAffixes) return ProbeAffixes(*proc, sno);
+        if (elitesLog)
+            return RecordElites(*proc, sno, publishSeconds > 0 ? publishSeconds : 600.0, nearbyRadius, logInterval, elitesAll);
         if (nearby) return WatchNearby(*proc, sno, publishSeconds > 0 ? publishSeconds : 120.0, nearbyRadius);
         if (playerAttribs) return WatchPlayerAttribs(*proc, sno, publishSeconds > 0 ? publishSeconds : 120.0);
         if (uiWatch != nullptr) {

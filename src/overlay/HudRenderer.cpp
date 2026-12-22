@@ -79,9 +79,9 @@ const char* VerdictName(SalvageVerdict v) {
 
 // Hotkey actions, in MinimapLayout::HotkeyAction order (ini key / label).
 static const char* const kHotkeyIds[MinimapLayout::kHotkeyCount] = {
-    "clickThrough", "panels", "quit", "mapOrientation", "panelInfo", "panelDrops", "panelItems", "panelActors", "panelSettings"};
+    "clickThrough", "panels", "quit", "panelInfo", "panelDrops", "panelItems", "panelActors", "panelSettings"};
 static const char* const kHotkeyLabels[MinimapLayout::kHotkeyCount] = {
-    "Click-through / interact", "Show/hide panels", "Quit", "Cycle map orientation", "Toggle Info panel", "Toggle Drops panel",
+    "Click-through / interact", "Show/hide panels", "Quit", "Toggle Info panel", "Toggle Drops panel",
     "Toggle Items panel", "Toggle Actors panel", "Toggle Settings panel"};
 
 static void KeyName(int vk, char* out, size_t n) {
@@ -145,6 +145,7 @@ void MinimapLayout::Describe(SettingsTable& t) {
     t.Comment("auto salvage: safe backpack cells (bit row*10+col), protections");
     t.AddHex64("safeCells", safeArea.cells, (1ull << (kBackpackCols * kBackpackRows)) - 1);
     t.Add("protectEquipped", salvageRules.protectEquippedAncients);
+    t.Add("protectArmory", salvageRules.protectArmory);
     t.Comment("marker look (color = 0xRRGGBB as decimal; shape 0 dot,1 ring,2 diamond,3 filled)");
     t.Add("markerScale", markerScale);
     t.Add("outline", outline);
@@ -186,6 +187,7 @@ void MinimapLayout::Describe(SettingsTable& t) {
     t.Add("salvage.keepAncient", salvageRules.keepAncient);
     t.Add("salvage.keepPrimal", salvageRules.keepPrimal);
     t.Add("salvage.neverFamilies", salvageRules.neverFamilies, 0u, (1u << kGearFamilyCount) - 1);
+    t.AddString("salvage.neverNames", salvageRules.neverNames, 512);
     t.Add("salvage.maxPerRun", salvageRules.maxPerRun, 0, std::numeric_limits<int>::max());
     t.Add("salvage.extraDelayMs", salvageRules.extraDelayMs, 0, 2000);
     t.Add("salvage.useAll", salvageRules.useGameSalvageAll);
@@ -194,6 +196,12 @@ void MinimapLayout::Describe(SettingsTable& t) {
     t.Add("salvage.preview", salvagePreview);
     t.Add("salvage.previewRgb", salvagePreviewRgb, 0u, kRgbMax);
     t.Add("salvage.safeOnlyAtAnvil", safeOnlyAtAnvil);
+    t.Add("cube.maxPerRun", cubeRules.maxPerRun, 0, 1000);
+    t.Add("cube.extraDelayMs", cubeRules.extraDelayMs, 0, 2000);
+    t.Add("cube.confirm", cubeRules.confirm);
+    t.Add("cube.protectArmory", cubeRules.protectArmory);
+    t.Add("cube.upgradeSig0", cubeRules.upgradeSig[0]);
+    t.Add("cube.upgradeSig1", cubeRules.upgradeSig[1]);
     t.Add("readerAutostart", readerAutostart);
     t.Add("readerHz", readerHz, 5, 240);
     t.Add("diagFps", diagFps);
@@ -204,6 +212,7 @@ void MinimapLayout::Describe(SettingsTable& t) {
     t.Add("dockAutoHide", dockAutoHide);
     t.Add("panelAlpha", panelAlpha, 0.2f, 1.f);
     t.Add("compact", compact);
+    t.Add("interactKey", interactKey, 0, 3);
     for (int h = 0; h < kHotkeyCount; ++h) t.Add(std::string("hotkey.") + kHotkeyIds[h], hotkeys[h], uint8_t{0}, uint8_t{254}, 0);
     t.Add("drops.alertPrimal", drops.alertPrimal);
     t.Add("drops.alertAncient", drops.alertAncient);
@@ -217,6 +226,13 @@ void MinimapLayout::Describe(SettingsTable& t) {
     t.Add("items.badgeScale", items.badgeScale, 0.5f, 3.0f);
     t.Add("items.badgeCorner", items.badgeCorner, 0, 3);
     t.Add("items.badgeAugment", items.badgeAugment);
+    t.Add("items.markArmory", items.markArmory);
+    t.Add("items.armoryCorner", items.armoryCorner, 0, 3);
+    t.Add("items.gemRank", items.gemRank);
+    t.Add("items.gemCorner", items.gemCorner, 0, 3);
+    t.Add("items.colGem", items.colGem, 0u, kRgbMax);
+    t.Add("items.cacheTag", items.cacheTag);
+    t.Add("items.colArmory", items.colArmory, 0u, kRgbMax);
     t.Add("items.colAncient", items.colAncient, 0u, kRgbMax);
     t.Add("items.colPrimal", items.colPrimal, 0u, kRgbMax);
     t.Add("items.hoverMode", items.hoverMode, 0, 2);
@@ -234,6 +250,10 @@ void MinimapLayout::Describe(SettingsTable& t) {
     t.Add("labels.colSet", labels.colSet, 0u, kRgbMax);
     t.Add("labels.colPrimal", labels.colPrimal, 0u, kRgbMax);
     t.Add("labels.colBonus", labels.colBonus, 0u, kRgbMax);
+    t.Add("labels.fill", labels.fill);
+    t.Add("labels.markArmory", labels.markArmory);
+    t.Add("labels.colArmory", labels.colArmory, 0u, kRgbMax);
+    t.Add("labels.circles", labels.circles);
 }
 
 // ini keys of a plugin panel: pluginpanel.<id>.<pinned|hidden|x|y|w|h>
@@ -703,7 +723,7 @@ void HudRenderer::DrawActorPanel(const WorldSnapshot& snap, const HudOptions& op
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(KindColor(kind)), "%s %d",
                            ActorKindName(kind), perKind[k]);
     }
-    filter_.Draw("filter (name/kind, F8 to type)", 220.0f);
+    filter_.Draw("filter (name/kind)", 220.0f);
 
     if (ImGui::BeginTable("actors", 5,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY |
@@ -827,7 +847,7 @@ void HudRenderer::DrawSalvagePanel(const WorldSnapshot& snap, const HudOptions& 
 // ---------------------------------------------------------------------------
 // Panel framework: one dock bar bottom-right with a tab per visible panel.
 // Hovering a tab (or an open panel body) expands it in place - view-only while
-// the overlay is click-through. F8 + click on the tab pins it open; dragging a
+// the overlay is click-through. a click on the tab pins it open; dragging a
 // panel then moves it, and the position persists (fractions of window size).
 // ---------------------------------------------------------------------------
 static const char* PanelName(PanelId id) {
@@ -869,7 +889,7 @@ bool HudRenderer::PanelOpenView(const PanelView& v, const HudOptions& opt, const
                         cur.x >= (*v.pos).x - 4 && cur.x <= (*v.pos).x + (*v.size).x + 4 &&
                         cur.y >= (*v.pos).y - 4 && cur.y <= (*v.pos).y + (*v.size).y + 4;
     if (inRect) (*v.hoverUntil) = (float)ImGui::GetTime() + 0.30f;  // linger
-    // Settings is an editor, not a peek: it opens only when pinned (F8 + click on its tab)
+    // Settings is an editor, not a peek: it opens only when pinned (click on its tab)
     const bool peek = v.peekable && ImGui::GetTime() < (*v.hoverUntil);
     const bool expanded = *v.pinned || peek;
     if (!expanded) {
@@ -903,7 +923,7 @@ bool HudRenderer::PanelOpenView(const PanelView& v, const HudOptions& opt, const
     } else {
         flags |= ImGuiWindowFlags_AlwaysAutoResize;
     }
-    if (!opt.inputInteractive) flags |= ImGuiWindowFlags_NoInputs;  // hover = view-only
+    if (!opt.mouseLive) flags |= ImGuiWindowFlags_NoInputs;  // until the cursor is over it (hot rect) it is only drawn
     bool keepOpen = true;
     const bool wasPinned = *v.pinned;
     const bool visible = ImGui::Begin(title, wasPinned ? &keepOpen : nullptr, flags);  // a pinned panel has an X
@@ -919,7 +939,7 @@ bool HudRenderer::PanelOpenView(const PanelView& v, const HudOptions& opt, const
         ImGui::End();
         return false;
     }
-    if (opt.inputInteractive) {
+    if (opt.mouseLive) {
         ImGui::PushStyleColor(ImGuiCol_Text, *v.pinned ? ImVec4(1.0f, 0.8f, 0.3f, 1.0f)
                                                                     : ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
         if (ImGui::SmallButton(*v.pinned ? "pinned" : "pin")) {
@@ -984,11 +1004,11 @@ void HudRenderer::DrawDock(const HudOptions& opt) {
     CornerAnchor(layout_.dockCorner, display, 12.f, &pos, &pivot);
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always, pivot);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.05f, 0.08f,
-                          opt.inputInteractive ? std::min(1.0f, layout_.dockAlpha + 0.3f) : layout_.dockAlpha));
+                          opt.mouseLive ? std::min(1.0f, layout_.dockAlpha + 0.3f) : layout_.dockAlpha));
     if (ImGui::Begin("##dock", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_AlwaysAutoResize |
-                         (opt.inputInteractive ? 0 : ImGuiWindowFlags_NoInputs))) {
+                         (opt.mouseLive ? 0 : ImGuiWindowFlags_NoInputs))) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.85f, 0.9f, 1.0f));
         bool first = true;
         for (int i = 0; i < MinimapLayout::kPanelCount; ++i) {
@@ -1045,7 +1065,7 @@ void HudRenderer::DrawDock(const HudOptions& opt) {
             }
             dl->AddCircle(c, r, col, 20, std::max(1.5f, side * 0.1f));
             dl->AddCircle(c, r * 0.4f, col, 12, std::max(1.0f, side * 0.07f));
-            if (opt.inputInteractive && ImGui::IsItemHovered()) ImGui::SetTooltip("Settings");
+            if (opt.mouseLive && ImGui::IsItemHovered()) ImGui::SetTooltip("Settings");
         }
         ImGui::PopStyleColor();
         dockPos_ = ImGui::GetWindowPos();
@@ -1076,22 +1096,21 @@ void HudRenderer::DrawInfo(const WorldSnapshot& snap, const HudOptions& opt, dou
             ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "reader stopped");
             ImGui::SameLine();
             if (ImGui::SmallButton("Start reader")) rs->startClicked = true;
-            if (!opt.inputInteractive) ImGui::TextDisabled("(F8 to click)");
         }
         if (rs->error[0] != '\0') ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", rs->error);
         if (rs->line[0] != '\0') ImGui::TextDisabled("%.70s", rs->line);
     }
     ImGui::Separator();
     if (opt.inputInteractive) {
-        ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "INPUT CAPTURED (F8: release)");
+        ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "MOUSE CAPTURED EVERYWHERE (F8: release)");
     } else {
-        ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "INPUT PASS-THROUGH (F8: interact)");
+        ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "Mouse is captured only over panels while the interact key is held (F8: capture all, for calibration)");
     }
     {
-        char k[4][32];
-        for (int h = 0; h < 4; ++h) KeyName(layout_.hotkeys[h], k[h], sizeof(k[h]));
-        ImGui::Text("%s map orientation | %s click-through | %s panels | %s quit", k[MinimapLayout::kHkMapOrientation],
-                    k[MinimapLayout::kHkClickThrough], k[MinimapLayout::kHkPanels], k[MinimapLayout::kHkQuit]);
+        char k[3][32];
+        for (int h = 0; h < 3; ++h) KeyName(layout_.hotkeys[h], k[h], sizeof(k[h]));
+        ImGui::Text("%s click-through | %s panels | %s quit",
+                k[MinimapLayout::kHkClickThrough], k[MinimapLayout::kHkPanels], k[MinimapLayout::kHkQuit]);
     }
 }
 
@@ -1112,7 +1131,8 @@ void HudRenderer::DrawGroundLabels(const WorldSnapshot& snap, const HudOptions& 
         const bool bonus = (a.itemFlags & kItemFlagBonus) != 0;
         const bool isSet = a.itemRarity == ItemRarity::Set, isLegendary = a.itemRarity == ItemRarity::Legendary;
         const bool anc = (a.itemFlags & (kItemFlagAncient | kItemFlagPrimal)) != 0;
-        bool pass = bonus && L.showBonus;
+        const bool armory = (a.itemFlags & kItemFlagArmory) != 0 && L.markArmory;
+        bool pass = armory || (bonus && L.showBonus);
         if (!pass) {
             switch (L.mode) {
                 case 1:  pass = (isSet || isLegendary) && anc; break;
@@ -1123,19 +1143,50 @@ void HudRenderer::DrawGroundLabels(const WorldSnapshot& snap, const HudOptions& 
         if (!pass) continue;
         Vec2 p;
         if (!WorldToScreen(a.world, 0.f, center, display.x, display.y, &p)) continue;
-        char label[kNameLen + 16];
-        snprintf(label, sizeof(label), "%s%s", (a.itemFlags & kItemFlagPrimal)    ? "Primal "
-                                               : (a.itemFlags & kItemFlagAncient) ? "Ancient "
-                                                                                  : "",
+        char label[kNameLen + 24];
+        snprintf(label, sizeof(label), "%s%s%s", armory ? "Armory: " : "",
+                 (a.itemFlags & kItemFlagPrimal)    ? "Primal "
+                 : (a.itemFlags & kItemFlagAncient) ? "Ancient "
+                                                    : "",
                  a.name);
+        const auto rgba = [](uint32_t rgb, int alpha) { return IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, alpha); };
+        const bool primal = (a.itemFlags & kItemFlagPrimal) != 0;
+        ImU32 col = primal ? rgba(L.colPrimal, 255) : DropColor(L, a.itemRarity, bonus);
+        ImU32 plate = IM_COL32(0, 0, 0, static_cast<int>(L.bgAlpha * 255.f));
+        ImU32 border = 0;
+        if (armory) {  // an item of a loadout: a red plate with white text, over everything else
+            plate = rgba(L.colArmory, 235);
+            col = IM_COL32(255, 255, 255, 255);
+        } else if (L.fill && anc && (isSet || isLegendary)) {  // ancient / primal: a filled plate, black text
+            plate = rgba(isSet ? L.colSet : L.colLegendary, 200);
+            col = IM_COL32(0, 0, 0, 255);
+            if (primal) border = rgba(L.colPrimal, 245);
+        }
+        if (L.circles) {  // a ring on the floor under the item: pulsing and bigger when it matters
+            const bool big = armory || anc;
+            const float radius = armory ? 3.5f : anc ? 2.2f : 1.5f;
+            const float pulse = big ? 0.85f + 0.15f * std::sin(static_cast<float>(ImGui::GetTime()) * 12.566f) : 1.0f;
+            constexpr int kPoints = 28;
+            ImVec2 ring[kPoints];
+            bool visible = true;
+            for (int k = 0; k < kPoints && visible; ++k) {
+                const float ang = static_cast<float>(k) * 6.2831853f / kPoints;
+                Vec2 q;
+                visible = WorldToScreen({a.world.x + radius * pulse * std::cos(ang), a.world.y + radius * pulse * std::sin(ang)}, 0.f,
+                                        center, display.x, display.y, &q);
+                ring[k] = ImVec2(q.x, q.y);
+            }
+            if (visible) {
+                const ImU32 ringCol = armory ? rgba(L.colArmory, 255) : primal ? rgba(L.colPrimal, 255) : DropColor(L, a.itemRarity, bonus);
+                dl->AddConvexPolyFilled(ring, kPoints, (ringCol & 0x00FFFFFFu) | (static_cast<ImU32>(48) << IM_COL32_A_SHIFT));
+                dl->AddPolyline(ring, kPoints, (ringCol & 0x00FFFFFFu) | (static_cast<ImU32>(210) << IM_COL32_A_SHIFT), ImDrawFlags_Closed, 2.0f);
+            }
+        }
         const ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label);
         const ImVec2 tl(p.x - ts.x * 0.5f, p.y - ts.y - 6.0f);  // centred just above the item
-        dl->AddRectFilled(ImVec2(tl.x - 4.0f, tl.y - 2.0f), ImVec2(tl.x + ts.x + 4.0f, tl.y + ts.y + 2.0f),
-                          IM_COL32(0, 0, 0, static_cast<int>(L.bgAlpha * 255.f)), 3.0f);
-        const uint32_t prgb = L.colPrimal;
-        const ImU32 col = (a.itemFlags & kItemFlagPrimal)
-                              ? IM_COL32((prgb >> 16) & 255, (prgb >> 8) & 255, prgb & 255, 255)
-                              : DropColor(L, a.itemRarity, bonus);
+        const ImVec2 a0(tl.x - 4.0f, tl.y - 2.0f), a1(tl.x + ts.x + 4.0f, tl.y + ts.y + 2.0f);
+        dl->AddRectFilled(a0, a1, plate, 3.0f);
+        if (border != 0) dl->AddRect(a0, a1, border, 3.0f, 0, 2.0f);
         dl->AddText(font, fontSize, tl, col, label);
     }
 }
@@ -1221,10 +1272,12 @@ void HudRenderer::ResetSession() {
 
 void HudRenderer::DrawRunTimer(const WorldSnapshot& snap) {
     const double now = ImGui::GetTime();
-    // rift progress samples (about 1 per second, last 60 s) for the ETA
+    // rift progress samples (about 1 per second, last 5 minutes) for the ETA: a long window so the pace is an average
+    // over many packs and pauses, not over the last few seconds (the ETA jumped wildly with 60 s)
+    constexpr double kEtaWindowSeconds = 300.0;
     if (snap.ui.riftOpen) {
         if (riftSamples_.empty() || now - riftSamples_.back().first >= 1.0) riftSamples_.push_back({now, snap.ui.riftProgress});
-        while (riftSamples_.size() > 1 && now - riftSamples_.front().first > 60.0) riftSamples_.erase(riftSamples_.begin());
+        while (riftSamples_.size() > 1 && now - riftSamples_.front().first > kEtaWindowSeconds) riftSamples_.erase(riftSamples_.begin());
     } else {
         riftSamples_.clear();
     }
@@ -1265,7 +1318,7 @@ void HudRenderer::DrawRunTimer(const WorldSnapshot& snap) {
             const auto& a = riftSamples_.front();
             const auto& b = riftSamples_.back();
             const double dt = b.first - a.first, dp = b.second - a.second;
-            if (dt >= 8.0 && dp > 0.002) {
+            if (dt >= 20.0 && dp > 0.005) {
                 etaSec = (1.0 - b.second) / (dp / dt);
                 FormatDuration(etaSec, eta, sizeof(eta));
             }
@@ -1420,12 +1473,42 @@ void HudRenderer::DrawItemBadges(const WorldSnapshot& snap) {
     ImFont* font = ImGui::GetFont();
     for (uint16_t i = 0; i < snap.itemCount; ++i) {
         const ItemSnapshot& it = snap.items[i];
-        if (!it.ancient && !it.primal) continue;
+        const bool armory = it.armory && S.markArmory;
+        const bool gem = it.gemRank != 0 && S.gemRank;
+        const bool tag = it.tag[0] != '\0' && S.cacheTag;
+        if (!it.ancient && !it.primal && !armory && !gem && !tag) continue;
         UiRect ui;
         if (!ItemScreenRect(snap.ui, it.location, it.gridX, it.gridY, it.height, &ui)) continue;
         const UiRect r = UiToScreen(ui, display.x, display.y);
         const float cell = std::min(r.x1 - r.x0, r.y1 - r.y0);
         if (cell < 8.0f) continue;  // control not laid out (yet)
+        if (armory) {  // a small shield in its own corner (Items settings), so it does not sit on the A/P badge
+            const float h = std::clamp(cell * 0.30f, 11.0f, 26.0f) * S.badgeScale, w = h * 0.84f;
+            const bool right = S.armoryCorner == 1 || S.armoryCorner == 3, bottom = S.armoryCorner >= 2;
+            const float x = right ? r.x1 - w - 4.0f : r.x0 + 3.0f, y = bottom ? r.y1 - h - 3.0f : r.y0 + 3.0f;
+            const ImVec2 shield[6] = {{x, y + h * 0.06f},        {x + w * 0.5f, y}, {x + w, y + h * 0.06f},
+                                      {x + w, y + h * 0.56f},    {x + w * 0.5f, y + h}, {x, y + h * 0.56f}};
+            const uint32_t c = S.colArmory;
+            dl->AddConvexPolyFilled(shield, 6, IM_COL32(0, 0, 0, 190));
+            const ImVec2 inner[6] = {{x + w * 0.14f, y + h * 0.16f}, {x + w * 0.5f, y + h * 0.1f}, {x + w * 0.86f, y + h * 0.16f},
+                                     {x + w * 0.86f, y + h * 0.54f}, {x + w * 0.5f, y + h * 0.84f}, {x + w * 0.14f, y + h * 0.54f}};
+            dl->AddConvexPolyFilled(inner, 6, IM_COL32((c >> 16) & 255, (c >> 8) & 255, c & 255, 245));
+        }
+        // small texts on a dark plate: the legendary gem's rank (its own corner), a Horadric Cache's act and level
+        auto plate = [&](const char* text, float size, uint32_t rgb, bool right, bool bottom) {
+            const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+            const ImVec2 p(right ? r.x1 - ts.x - 7.0f : r.x0 + 3.0f, bottom ? r.y1 - ts.y - 2.0f : r.y0 + 2.0f);
+            dl->AddRectFilled(p, ImVec2(p.x + ts.x + 4.0f, p.y + ts.y), IM_COL32(0, 0, 0, 170), 3.0f);
+            dl->AddText(font, size, ImVec2(p.x + 2.0f, p.y), IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, 255), text);
+        };
+        if (gem) {
+            char rank[8];
+            snprintf(rank, sizeof(rank), "%u", it.gemRank);
+            plate(rank, std::clamp(cell * 0.28f, 11.0f, 24.0f) * S.badgeScale, S.colGem, S.gemCorner == 1 || S.gemCorner == 3,
+                  S.gemCorner >= 2);
+        }
+        if (tag) plate(it.tag, std::clamp(cell * 0.26f, 10.0f, 22.0f) * S.badgeScale, 0xFFFFFF, true, true);
+        if (!it.ancient && !it.primal) continue;
         const float size = std::clamp(cell * 0.32f, 12.0f, 28.0f) * S.badgeScale;
         // "A"/"P", prefixed by the Caldesann's augment gem rank if any ("125A")
         char label[8];
@@ -1550,6 +1633,98 @@ void HudRenderer::DrawAutoSalvage(const WorldSnapshot& snap, HudOptions& opt) {
     ImGui::End();
 }
 
+// Kanai's Cube: a small panel under the Transmute button while the cube and its recipe pages are open. The runner
+// only works on the recipe page the user taught us (the page number is text the reader cannot read), so the first
+// time the panel asks "is this the Upgrade Rare page?".
+void HudRenderer::DrawCubePanel(const WorldSnapshot& snap, HudOptions& opt) {
+    const UiLayout& ui = snap.ui;
+    if (opt.cube == nullptr || !ui.cubeOpen || !ui.cubeRecipesOpen || !ui.inventoryOpen) return;
+    if (ui.cubeTransmuteButton.x1 <= ui.cubeTransmuteButton.x0) return;
+    CubeStatus& st = *opt.cube;
+    CubeRules& rules = layout_.cubeRules;
+    static const std::unordered_set<uint64_t> kNoneRejected;
+    const std::unordered_set<uint64_t>& rejected = st.rejected != nullptr ? *st.rejected : kNoneRejected;
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const UiRect btn = UiToScreen(ui.cubeTransmuteButton, display.x, display.y);
+    ImGui::SetNextWindowPos(ImVec2(btn.x0, btn.y1 + 6.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::max(btn.x1 - btn.x0, 200.0f), 0.0f), ImVec2(FLT_MAX, FLT_MAX));
+    if (ImGui::Begin("##cube_panel", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav)) {
+        if (st.running) {
+            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.2f, 1.0f), "UPGRADING - Esc or move mouse to stop");
+        } else if (!CubeSigKnown(rules.upgradeSig)) {
+            ImGui::TextWrapped("Open the Upgrade Rare page of the cube, then teach it to me:");
+            const bool readable = ui.cubePageSig[0] != 0 || ui.cubePageSig[1] != 0;
+            ImGui::BeginDisabled(!readable);
+            if (ImGui::Button("This is the Upgrade Rare page", ImVec2(-FLT_MIN, 0.0f))) {
+                rules.upgradeSig[0] = ui.cubePageSig[0];
+                rules.upgradeSig[1] = ui.cubePageSig[1];
+                SaveLayout();
+            }
+            ImGui::EndDisabled();
+        } else if (!CubePageIs(ui, rules.upgradeSig)) {
+            ImGui::TextDisabled("go to the Upgrade Rare page");
+        } else {
+            const int candidates = CountUpgradeCandidates(snap.items, snap.itemCount, rules, rejected);
+            const int affordable = UpgradeRareAffordable(snap.wallet);
+            int n = std::min(candidates, affordable);
+            if (rules.maxPerRun > 0) n = std::min(n, rules.maxPerRun);
+            if (n > 0) {
+                char label[56];
+                snprintf(label, sizeof(label), "Upgrade %d rare(s)", n);
+                const bool armed = rules.confirm && ImGui::GetTime() < cubeArmedUntil_;
+                if (armed) snprintf(label, sizeof(label), "Click again: upgrade %d!", n);
+                if (ImGui::Button(label, ImVec2(-FLT_MIN, 0.0f))) {
+                    if (!rules.confirm || armed) {
+                        st.startClicked = true;
+                        cubeArmedUntil_ = 0.0;
+                    } else {
+                        cubeArmedUntil_ = ImGui::GetTime() + 4.0;  // confirm within 4 s
+                    }
+                }
+            } else if (candidates == 0) {
+                ImGui::TextDisabled("no rares to upgrade in the backpack");
+            } else {
+                ImGui::TextDisabled("not enough materials");
+            }
+        }
+        if (st.status[0] != '\0') ImGui::TextDisabled("%s", st.status);
+        const ImVec2 p = ImGui::GetWindowPos(), s = ImGui::GetWindowSize();
+        opt.AddHot(p.x, p.y, p.x + s.x, p.y + s.y);
+    }
+    ImGui::End();
+}
+
+// Settings > Kanai's Cube
+void HudRenderer::DrawCubeSettings() {
+    CubeRules& R = layout_.cubeRules;
+    bool ch = false;
+    ImGui::TextWrapped("Turns the rares in the backpack into legendaries at Kanai's Cube (recipe \"Upgrade Rare Item\"): "
+                       "right-click the item into the cube, Fill, Transmute, flip a page forward and back. It sends real mouse "
+                       "clicks to the game. Open the cube on the Upgrade Rare page; the button appears under Transmute.");
+    ImGui::SeparatorText("Safety");
+    ch |= ImGui::Checkbox("confirm before starting (click the button twice)", &R.confirm);
+    ch |= ImGui::Checkbox("keep items that are in an Armory loadout", &R.protectArmory);
+    ImGui::TextDisabled("Rares the salvage rules mark \"keep\" are never used. Esc, moving the mouse, closing the cube or the\n"
+                        "inventory, or the game losing focus stops a run at once.");
+    ImGui::SliderInt("max transmutes per run (0 = no limit)", &R.maxPerRun, 0, 250);
+    ch |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SliderInt("extra delay between clicks (ms)", &R.extraDelayMs, 0, 500);
+    ch |= ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SeparatorText("Recipe page");
+    if (CubeSigKnown(R.upgradeSig)) {
+        ImGui::TextDisabled("The Upgrade Rare page is learned (%08X%08X).", R.upgradeSig[1], R.upgradeSig[0]);
+        if (ImGui::SmallButton("forget it (the panel asks again)")) {
+            R.upgradeSig[0] = R.upgradeSig[1] = 0;
+            ch = true;
+        }
+    } else {
+        ImGui::TextDisabled("Not learned yet: open the cube on the Upgrade Rare page and use the panel under Transmute.");
+    }
+    if (ch) SaveLayout();
+}
+
 // Settings > Auto salvage: what is protected and where (the button itself lives
 // at the blacksmith).
 void HudRenderer::DrawSalvageSettings() {
@@ -1560,6 +1735,7 @@ void HudRenderer::DrawSalvageSettings() {
     ImGui::TextDisabled("(open the inventory, click backpack cells; %d safe cells)", layout_.safeArea.Count());
     ch |= ImGui::Checkbox("show the safe area and its editor only at the blacksmith's salvage tab", &layout_.safeOnlyAtAnvil);
     ch |= ImGui::Checkbox("keep ancient/primal of equipped", &R.protectEquippedAncients);
+    ch |= ImGui::Checkbox("keep items that are in an Armory loadout", &R.protectArmory);
     ch |= ImGui::Checkbox("keep every ancient", &R.keepAncient);
     ImGui::SameLine();
     ch |= ImGui::Checkbox("keep every primal", &R.keepPrimal);
@@ -1583,6 +1759,22 @@ void HudRenderer::DrawSalvageSettings() {
             ch = true;
         }
         if (f % 5 != 4 && f + 1 < kGearFamilyCount) ImGui::SameLine();
+    }
+
+    ImGui::SeparatorText("Never salvage these items (by name)");
+    {
+        char names[513];
+        snprintf(names, sizeof(names), "%s", R.neverNames.c_str());
+        ImGui::SetNextItemWidth(-1.0f);
+        if (ImGui::InputTextWithHint("##never_names", "e.g. Puzzle Ring; Ring of Royal Grandeur", names, sizeof(names)))
+            R.neverNames = names;
+        ch |= ImGui::IsItemDeactivatedAfterEdit();
+        if (ImGui::SmallButton("+ Puzzle Ring") && !NameInList(R.neverNames, "Puzzle Ring")) {
+            if (!R.neverNames.empty()) R.neverNames += "; ";
+            R.neverNames += "Puzzle Ring";
+            ch = true;
+        }
+        ImGui::TextDisabled("Separate names with ';'. Any item whose name contains one of them is kept (upper/lower case ignored).");
     }
 
     ImGui::SeparatorText("Speed");
@@ -1879,6 +2071,9 @@ void HudRenderer::UpdateStashCache(const WorldSnapshot& snap) {
 
 void HudRenderer::DrawItemSearch(const WorldSnapshot& snap, HudOptions& opt) {
     const ItemStyle& S = layout_.items;
+    // a search belongs to one visit at the stash: closing it clears the box (before the early return below)
+    if (stashWasOpen_ && !snap.ui.stashOpen) searchQuery_[0] = '\0';
+    stashWasOpen_ = snap.ui.stashOpen;
     if (!S.search || (!snap.ui.stashOpen && !snap.ui.inventoryOpen)) return;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const bool active = searchQuery_[0] != '\0';
@@ -2035,6 +2230,11 @@ void HudRenderer::DrawItemSettings() {
     ch |= ImGui::IsItemDeactivatedAfterEdit();
     ch |= ImGui::Combo("badge corner", &S.badgeCorner, "Top left\0Top right\0Bottom left\0Bottom right\0");
     ch |= ImGui::Checkbox("show augment rank in front (125A)", &S.badgeAugment);
+    ch |= ImGui::Checkbox("shield icon on items that are in an Armory loadout", &S.markArmory);
+    ch |= ImGui::Checkbox("legendary gem rank on gear", &S.gemRank);
+    ch |= ImGui::Combo("gem rank corner", &S.gemCorner, "Top left\0Top right\0Bottom left\0Bottom right\0");
+    ch |= ImGui::Checkbox("act and level on Horadric Caches", &S.cacheTag);
+    ch |= ImGui::Combo("armory icon corner", &S.armoryCorner, "Top left\0Top right\0Bottom left\0Bottom right\0");
     auto colour = [&](const char* name, uint32_t* rgb) {
         float c[3] = {((*rgb >> 16) & 255) / 255.f, ((*rgb >> 8) & 255) / 255.f, (*rgb & 255) / 255.f};
         if (ImGui::ColorEdit3(name, c, ImGuiColorEditFlags_NoInputs)) {
@@ -2046,6 +2246,10 @@ void HudRenderer::DrawItemSettings() {
     colour("ancient badge", &S.colAncient);
     ImGui::SameLine();
     colour("primal badge", &S.colPrimal);
+    ImGui::SameLine();
+    colour("armory icon", &S.colArmory);
+    ImGui::SameLine();
+    colour("gem rank", &S.colGem);
     ch |= ImGui::Checkbox("stash search box (highlights matching items)", &S.search);
     {
         float c[3] = {((S.searchRgb >> 16) & 255) / 255.f, ((S.searchRgb >> 8) & 255) / 255.f, (S.searchRgb & 255) / 255.f};
@@ -2086,6 +2290,9 @@ void HudRenderer::DrawLabelSettings() {
     ImGui::Checkbox("label items on the ground", &L.enabled);
     ImGui::Combo("which items", &L.mode, "Legendary + set\0Ancient / primal only\0Sets only\0");
     ImGui::Checkbox("always label bonus drops", &L.showBonus);
+    ImGui::Checkbox("filled plate for ancient / primal (like TurboHUD)", &L.fill);
+    ImGui::Checkbox("red label for items of an Armory loadout (any rarity)", &L.markArmory);
+    ImGui::Checkbox("ring on the floor under drops", &L.circles);
     ImGui::SliderFloat("text size", &L.scale, 0.6f, 2.5f, "x%.2f");
     ImGui::SliderFloat("background darkness", &L.bgAlpha, 0.0f, 1.0f, "%.2f");
     auto colour = [](const char* name, uint32_t* rgb) {
@@ -2098,6 +2305,7 @@ void HudRenderer::DrawLabelSettings() {
     colour("set", &L.colSet);
     colour("primal", &L.colPrimal);
     colour("bonus drop", &L.colBonus);
+    colour("armory item", &L.colArmory);
     ImGui::TextDisabled("Colours also apply to the Drops panel.");
     if (ImGui::Button("Save")) layoutStatus_ = layout_.Save(layoutPath_) ? "saved" : "save FAILED";
     ImGui::SameLine();
@@ -2140,9 +2348,12 @@ void HudRenderer::DrawSettings(const WorldSnapshot&, const HudOptions& opt) {
 void HudRenderer::DrawGeneralSettings() {
     ImGui::SliderFloat("UI scale (text and widgets)", &layout_.uiScale, 0.75f, 2.5f, "x%.2f");
     if (ImGui::IsItemDeactivatedAfterEdit()) SaveLayout();
-    ImGui::TextDisabled("The Settings window can be resized by dragging its bottom-right corner (F8).");
+    ImGui::TextDisabled("The Settings window can be resized by dragging its bottom-right corner.");
+    ImGui::SeparatorText("Mouse");
+    bool ch = ImGui::Combo("hold to use panels", &layout_.interactKey, "Alt\0Ctrl\0Shift\0nothing (hover is enough)\0");
+    ImGui::TextDisabled("Without the key every click goes to the game, even over a panel or the dock.");
     ImGui::SeparatorText("Dock");
-    bool ch = ImGui::Combo("corner", &layout_.dockCorner, "Bottom right\0Bottom left\0Top right\0Top left\0");
+    ch |= ImGui::Combo("corner", &layout_.dockCorner, "Bottom right\0Bottom left\0Top right\0Top left\0");
     ch |= ImGui::Checkbox("auto-hide (show near the cursor or while a panel is open)", &layout_.dockAutoHide);
     ImGui::SliderFloat("dock opacity", &layout_.dockAlpha, 0.0f, 1.0f, "%.2f");
     ch |= ImGui::IsItemDeactivatedAfterEdit();
@@ -2163,7 +2374,7 @@ void HudRenderer::DrawPanelSettings(int i) {
         layout_.panelX[i] = layout_.panelY[i] = -1.f;
         changed = true;
     }
-    ImGui::TextDisabled("Hover the dock tab to peek; F8 + click pins.%sDrag the title bar (F8) to move.", "\n");
+    ImGui::TextDisabled("Hover the dock tab to peek; Ctrl + click pins.%sDrag the title bar (Ctrl held) to move.", "\n");
     if (changed) SaveLayout();
 }
 
@@ -2207,6 +2418,7 @@ void HudRenderer::RegisterBuiltinSettingsPages() {
     add("minimap", "Minimap", "Features", [this] { DrawMinimapSettings(); });
     add("labels", "Ground labels", "Features", [this] { DrawLabelSettings(); });
     add("salvage", "Auto salvage", "Features", [this] { DrawSalvageSettings(); });
+    add("cube", "Kanai's Cube", "Features", [this] { DrawCubeSettings(); });
     add("reader", "Reader / diagnostics", "Features", [this] { DrawReaderSettings(); });
 }
 
@@ -2463,7 +2675,7 @@ void HudRenderer::DrawPluginPanelSettings(const std::string& id) {
             St(p).x = St(p).y = -1.f;
             changed = true;
         }
-        ImGui::TextDisabled("Hover the dock tab to peek; F8 + click pins. Drag the title bar (F8) to move.");
+        ImGui::TextDisabled("Hover the dock tab to peek; Ctrl + click pins. Drag the title bar (Ctrl held) to move.");
         if (changed) SaveLayout();
         return;
     }
@@ -2518,6 +2730,15 @@ void HudRenderer::Draw(const WorldSnapshot& snap, HudOptions& opt, double fps, c
         for (PluginPanel& p : pluginPanels_)
             if (!St(p).hidden && !p.off) DrawPluginPanel(p, opt);
         DrawSettings(snap, opt);  // always reachable
+        // The dock and every open panel take the mouse while the interact key is held and the cursor is over
+        // them, so pinning, moving, resizing and closing need no mode and a stray click still reaches the game;
+        // F8 is left for calibrating.
+        opt.AddHot(dockPos_.x, dockPos_.y, dockPos_.x + dockSize_.x, dockPos_.y + dockSize_.y, true);
+        for (int i = 0; i < kPanels; ++i)
+            if (panelSize_[i].x > 0.f)
+                opt.AddHot(panelPos_[i].x, panelPos_[i].y, panelPos_[i].x + panelSize_[i].x, panelPos_[i].y + panelSize_[i].y, true);
+        for (const PluginPanel& p : pluginPanels_)
+            if (p.size.x > 0.f) opt.AddHot(p.pos.x, p.pos.y, p.pos.x + p.size.x, p.pos.y + p.size.y, true);
     }
     // the inventory and the stash cover the corner the minimap lives in: the game hides its own minimap there, so
     // do not draw the icons over the panels (the big map is a different window and stays)
@@ -2526,6 +2747,7 @@ void HudRenderer::Draw(const WorldSnapshot& snap, HudOptions& opt, double fps, c
     DrawGroundLabels(snap, opt); // independent of F9, like the game's own item labels
     DrawItemBadges(snap);        // independent of F9: only while the game shows inventory/stash
     DrawAutoSalvage(snap, opt);  // safe area + salvage preview while the inventory is open
+    DrawCubePanel(snap, opt);    // the cube's upgrade button, only while the cube is open
     DrawItemSearch(snap, opt);   // stash search box + highlights
     DrawHoveredItem(snap, opt);  // independent of F9: it only appears while the game shows a tooltip
     DrawDiagnostics(snap, opt, fps);

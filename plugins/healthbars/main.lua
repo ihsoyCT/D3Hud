@@ -117,7 +117,7 @@ local function draw_list(x0, y0, elites, tag_opts)
     local _, tagh = draw.tag_size("Ag", ascale, tag_opts)  -- one line of affix tags under a bar
     local total = -gap
     for i = 1, shown do total = total + h + gap + (elites[i].tags and tagh + 2 or 0) end
-    local _, line = d3hud.text_size("Ag", 1)
+    local line = draw.line_height(1)
     local scale = math.max(0.5, (h - 6) / line)  -- text that fits the bar height
     local names, pct = d3hud.get("list_names"), d3hud.get("list_percent")
     local y = y0
@@ -125,7 +125,7 @@ local function draw_list(x0, y0, elites, tag_opts)
         local a = elites[i]
         draw.bar(x0, y, w, h, a.hp, a.color)
         local room = w - 8
-        local _, th = d3hud.text_size("Ag", scale)
+        local th = draw.line_height(scale)
         if pct then
             local text = fmt.pct(a.hp)
             local tw = d3hud.text_size(text, scale)

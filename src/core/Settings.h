@@ -89,6 +89,22 @@ public:
         Push(std::move(e));
     }
 
+    // Text field (one line: line breaks become spaces on save), at most `maxLen` characters.
+    void AddString(std::string key, std::string& field, size_t maxLen = 512) {
+        Entry e;
+        e.key = std::move(key);
+        e.parse = [&field, maxLen](std::string_view s) {
+            field.assign(s.substr(0, maxLen));
+            return true;
+        };
+        e.format = [&field] {
+            std::string t = field;
+            std::replace_if(t.begin(), t.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+            return t;
+        };
+        Push(std::move(e));
+    }
+
     // An older spelling of `key` that Load still accepts; Save writes only the current one.
     void Alias(std::string oldKey, const std::string& key) {
         if (const auto it = index_.find(key); it != index_.end()) index_[std::move(oldKey)] = it->second;

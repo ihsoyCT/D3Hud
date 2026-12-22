@@ -13,6 +13,7 @@ if not d3hud.kind.ground_effect then
 end
 
 local draw = d3hud.require("draw")
+local fmt = d3hud.require("fmt")
 
 d3hud.setting{ key = "oculus", type = "bool", default = true, label = "Oculus Ring circles" }
 d3hud.setting{ key = "altar", type = "bool", default = true, label = "Altar of Rites circles" }
@@ -57,18 +58,16 @@ end
 -- from the "list" setting (again whenever the text changes).
 local hostile_text, HOSTILE = nil, {}
 
-local function trim(t) return (t:gsub("^%s+", ""):gsub("%s+$", "")) end
-
 local function hostile_table()
     local text = d3hud.get("list")
     if text ~= hostile_text then
         hostile_text, HOSTILE = text, {}
-        for entry in text:gmatch("[^,]+") do
+        for _, entry in ipairs(fmt.split_list(text)) do
             local f = {}
             for part in (entry .. ":"):gmatch("([^:]*):") do f[#f + 1] = part end
-            local name = trim(f[1] or ""):lower()
+            local name = fmt.trim(f[1] or ""):lower()
             if name ~= "" then
-                local label = trim(f[4] or "")
+                local label = fmt.trim(f[4] or "")
                 local radius, life = tonumber(f[2]), tonumber(f[3])
                 HOSTILE[name] = { label ~= "" and label or name, radius and radius > 0 and radius or nil,
                                   life and life > 0 and life or nil }

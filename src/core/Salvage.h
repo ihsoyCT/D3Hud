@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 #include "Snapshot.h"
 
@@ -38,11 +39,17 @@ struct SalvageRules {
     // equipped piece (a possible upgrade); everything else outside the safe
     // area goes. Non-ancient dupes of worn gear are NOT protected.
     bool protectEquippedAncients = true;
+    // Never salvage an item that is in one of the character's Armory loadouts (ItemSnapshot::armory). The reader finds
+    // the loadouts by shape; when it has not (yet), nothing is marked, so this cannot protect what it cannot see.
+    bool protectArmory = true;
     // Which rarities may be salvaged: bit per ItemRarity (Common..Set). Default: all.
     uint32_t rarityMask = 0x1F;
     bool keepAncient = false;  // never salvage an ancient (or primal) item
     bool keepPrimal = false;   // never salvage a primal item
     uint32_t neverFamilies = 0;  // bit per GearFamily: item types that are never salvaged
+    // Items that are never salvaged, by name: entries separated by ';', each matched as a case-insensitive part of the
+    // item's display name ("puzzle ring" keeps every Puzzle Ring). For single items the families cannot tell apart.
+    std::string neverNames;
     // run safety (used by the runner, not by IsSalvageCandidate)
     int maxPerRun = 0;       // stop after this many items; 0 = no limit
     int extraDelayMs = 0;    // added to every wait between clicks
@@ -96,6 +103,28 @@ inline bool IsGearType(const char* type) {
     return false;
 }
 
+// True when `name` contains one of the ';'-separated entries of `list` (case-insensitive, entries trimmed, empty ones
+// ignored). An item without a name never matches: unknown items are protected by the rules above, not by this list.
+inline bool NameInList(const std::string& list, const char* name) {
+    if (name == nullptr || name[0] == '\0' || list.empty()) return false;
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string hay = lower(name);
+    size_t from = 0;
+    while (from <= list.size()) {
+        size_t end = list.find(';', from);
+        if (end == std::string::npos) end = list.size();
+        size_t b = from, e = end;
+        while (b < e && isspace(static_cast<unsigned char>(list[b]))) ++b;
+        while (e > b && isspace(static_cast<unsigned char>(list[e - 1]))) --e;
+        if (e > b && hay.find(lower(list.substr(b, e - b))) != std::string::npos) return true;
+        from = end + 1;
+    }
+    return false;
+}
+
 inline bool InSafeArea(const SafeArea& safe, const ItemSnapshot& it) {
     for (int k = 0; k < (it.height > 0 ? it.height : 1); ++k)
         if (safe.Has(it.gridX, it.gridY + k)) return true;
@@ -127,7 +156,9 @@ inline bool IsSalvageCandidate(const ItemSnapshot& it, const SafeArea& safe, con
     if (rules.keepPrimal && it.primal) return false;
     if (rules.keepAncient && (it.ancient || it.primal)) return false;
     if ((rules.neverFamilies >> GearFamily(it.typeName)) & 1) return false;
+    if (NameInList(rules.neverNames, it.name)) return false;
     if (rules.protectEquippedAncients && IsEquippedUpgrade(it, items, itemCount)) return false;
+    if (rules.protectArmory && it.armory) return false;
     return true;  // identified or not: type and ancient rank are revealed
 }
 

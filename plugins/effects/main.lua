@@ -68,12 +68,7 @@ local function number_set(text)
 end
 
 local function hidden_fragments()
-    local list = {}
-    for piece in string.gmatch(string.lower(d3hud.get("hidden")), "[^,]+") do
-        local trimmed = string.match(piece, "^%s*(.-)%s*$")
-        if trimmed ~= "" then list[#list + 1] = trimmed end
-    end
-    return list
+    return fmt.split_list(d3hud.get("hidden"), { lower = true })
 end
 
 local function shown_name(e)

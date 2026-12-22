@@ -30,8 +30,8 @@ local LIMIT_SECONDS = 900  -- greater rift time limit
 
 local function tracked_list()
     local list = {}
-    for entry in string.gmatch(d3hud.get("tracked"), "[^,]+") do
-        local sno, name = string.match(entry, "^%s*(%d+)%s*:?%s*(.-)%s*$")
+    for _, entry in ipairs(fmt.split_list(d3hud.get("tracked"))) do
+        local sno, name = string.match(entry, "^(%d+)%s*:?%s*(.*)$")
         if sno then list[#list + 1] = { sno = tonumber(sno), name = name ~= "" and name or ("Power " .. sno) } end
     end
     return list
@@ -160,17 +160,12 @@ end)
 
 -- ---- the panel --------------------------------------------------------------------------------------------------
 
-local function clock(seconds)
-    seconds = math.max(0, math.floor(seconds + 0.5))
-    return string.format("%d:%02d", seconds // 60, seconds % 60)
-end
-
 local function describe(r)
-    local parts = { r.kind == "Greater Rift" and (r.level and ("GR " .. r.level) or "GR") or "Rift", clock(r.seconds) }
-    if r.boss then parts[#parts + 1] = "guardian at " .. clock(r.boss) end
+    local parts = { r.kind == "Greater Rift" and (r.level and ("GR " .. r.level) or "GR") or "Rift", fmt.clock(r.seconds) }
+    if r.boss then parts[#parts + 1] = "guardian at " .. fmt.clock(r.boss) end
     parts[#parts + 1] = r.deaths == 1 and "1 death" or (r.deaths .. " deaths")
     parts[#parts + 1] = fmt.big(r.xp) .. " xp"
-    if r.left then parts[#parts + 1] = clock(r.left) .. " left" end
+    if r.left then parts[#parts + 1] = fmt.clock(r.left) .. " left" end
     for _, u in ipairs(r.up) do parts[#parts + 1] = string.format("%s %d%%", u.name, u.pct) end
     return table.concat(parts, "   ")
 end
@@ -199,8 +194,8 @@ d3hud.panel{
         end
         if n > 1 then
             ui.separator()
-            ui.text(string.format("%d runs: average %s, %s xp, %.1f deaths; together %s xp in %s", n, clock(secs / n),
-                fmt.big(xp / n), deaths / n, fmt.big(xp), clock(secs)))
+            ui.text(string.format("%d runs: average %s, %s xp, %.1f deaths; together %s xp in %s", n, fmt.clock(secs / n),
+                fmt.big(xp / n), deaths / n, fmt.big(xp), fmt.clock(secs)))
         end
         if #history > 0 and ui.button("clear the list") then history = {}; save_history() end
         ui.separator_text("Buffs to measure")

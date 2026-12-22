@@ -44,7 +44,7 @@ target_link_libraries(d3hud_plugins PUBLIC d3hud_core lua)
 
 add_executable(D3Hud.Overlay
     src/overlay/main.cpp
-    src/overlay/HudRenderer.cpp src/overlay/ReaderProcess.cpp src/overlay/SalvageRunner.cpp
+    src/overlay/HudRenderer.cpp src/overlay/ReaderProcess.cpp src/overlay/SalvageRunner.cpp src/overlay/CubeRunner.cpp
     src/overlay/PluginHost.cpp src/overlay/ImageStore.cpp)
 target_include_directories(D3Hud.Overlay PRIVATE src/overlay src/core)
 target_link_libraries(D3Hud.Overlay PRIVATE d3hud_core d3hud_plugins imgui d3d11 dxgi dxguid dcomp windowscodecs ole32)

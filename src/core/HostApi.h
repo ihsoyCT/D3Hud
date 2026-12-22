@@ -24,14 +24,16 @@
 extern "C" {
 #endif
 
-#define D3H_API_VERSION 11 /* 2: effects (get_effect), d3h_frame.effect_count; 3: movable boxes (register_box);
+#define D3H_API_VERSION 13 /* 2: effects (get_effect), d3h_frame.effect_count; 3: movable boxes (register_box);
                              4: images (load_image, draw_image); 5: actor kind ground_effect;
                              6: gold, blood shards and crafting materials (get_wallet);
                              7: the player's numbers, equipped skills and the reader's health (get_player, get_skill, get_health);
                              8: d3h_item.stack (stack size of gems and materials);
                              9: d3h_player.deaths;
                              10: permanent powers (get_passive, d3h_frame.passive_count);
-                             11: d3h_actor.display_name (the English name; a rare's generated name), type_name */
+                             11: d3h_actor.display_name (the English name; a rare's generated name), type_name;
+                             12: D3H_FLAG_ILLUSION (actor.illusion: a copy of another monster);
+                             13: the powers active in Kanai's Cube (get_cube) */
 #define D3H_NAME_LEN 48
 
 typedef int32_t d3h_bool; /* 0 / 1 */
@@ -67,7 +69,8 @@ typedef enum d3h_verdict { D3H_VERDICT_UNKNOWN = 0, D3H_VERDICT_JUNK, D3H_VERDIC
 
 enum { /* d3h_actor.flags / d3h_item.flags */
     D3H_FLAG_ANCIENT = 1, D3H_FLAG_PRIMAL = 2, D3H_FLAG_BONUS = 4, D3H_FLAG_UNIDENTIFIED = 8,
-    D3H_FLAG_USED = 16 /* pylon / shrine already clicked */
+    D3H_FLAG_USED = 16, /* pylon / shrine already clicked */
+    D3H_FLAG_ILLUSION = 32 /* elite or boss that is a copy of another monster (API 12): not the real one, its life is not a target */
 };
 
 enum { /* d3h_frame.ui_flags */
@@ -205,6 +208,16 @@ typedef struct d3h_skill {
     char name[D3H_NAME_LEN]; /* readable: "Rapid Fire"; "Power <sno>" when unknown */
     char code[D3H_NAME_LEN]; /* internal name, empty when unknown */
 } d3h_skill;
+
+/* The four powers active in Kanai's Cube right now: weapon, armor, jewelry, universal. API 13. `valid` is 0 while the reader
+ * has not found the cube data (then everything else is empty). An empty slot has gbid 0xFFFFFFFF and an empty name. */
+#define D3H_CUBE_SLOTS 4
+typedef struct d3h_cube {
+    uint32_t size;
+    d3h_bool valid;
+    uint32_t gbid[D3H_CUBE_SLOTS];
+    char name[D3H_CUBE_SLOTS][D3H_NAME_LEN]; /* the English item name: "In-geom" */
+} d3h_cube;
 
 /* A power on the character without a timer: a passive skill, a legendary item or gem power, a set bonus. API 10. */
 typedef struct d3h_passive {
@@ -443,6 +456,9 @@ typedef struct d3h_host {
 
     /* the character's permanent powers, 0 <= index < d3h_frame.passive_count. API 10. */
     d3h_bool (*get_passive)(uint32_t index, d3h_passive* out);
+
+    /* the powers active in Kanai's Cube. API 13. */
+    d3h_bool (*get_cube)(d3h_cube* out);
 } d3h_host;
 
 /* True when the host's table is large enough to contain `field` (a newer plugin on an older host). */

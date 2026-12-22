@@ -134,6 +134,23 @@ struct PluginHost::HostFns {
         return 1;
     }
 
+    static d3h_bool GetCube(d3h_cube* out) {
+        const WorldSnapshot* s = g_host->snap_;
+        if (s == nullptr) return 0;
+        d3h_cube r{};
+        r.size = out->size;  // the caller's struct size: a prefix is copied
+        r.valid = s->cube.valid != 0;
+        for (int i = 0; i < D3H_CUBE_SLOTS; ++i) r.gbid[i] = 0xFFFFFFFFu;
+        if (r.valid) {
+            for (int i = 0; i < D3H_CUBE_SLOTS && i < kCubeSlots; ++i) {
+                r.gbid[i] = s->cube.gbid[i];
+                strncpy_s(r.name[i], sizeof(r.name[i]), s->cube.name[i], _TRUNCATE);
+            }
+        }
+        memcpy(out, &r, std::min<size_t>(out->size, sizeof(r)));
+        return 1;
+    }
+
     static d3h_bool GetWallet(d3h_wallet* out) {
         const WorldSnapshot* s = g_host->snap_;
         if (s == nullptr) return 0;
@@ -512,6 +529,7 @@ PluginHost::PluginHost(HudRenderer& renderer) : renderer_(renderer) {
     host_.get_item = HostFns::GetItem;
     host_.get_effect = HostFns::GetEffect;
     host_.get_wallet = HostFns::GetWallet;
+    host_.get_cube = HostFns::GetCube;
     host_.get_player = HostFns::GetPlayer;
     host_.get_skill = HostFns::GetSkill;
     host_.get_health = HostFns::GetHealth;

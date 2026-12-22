@@ -26,6 +26,18 @@ function draw.contrast(rgb, alpha)
     return draw.luminance(rgb) * a + 0.12 * (1 - a) > 0.45 and draw.BLACK or draw.WHITE
 end
 
+-- the height of one line of text at this scale
+function draw.line_height(scale)
+    local _, h = d3hud.text_size("Ag", scale)
+    return h
+end
+
+-- True while the setting `key` (a bool of the plugin) is on and the game's inventory is open: what a box that is
+-- only wanted next to the inventory (a table of materials, the cube's powers) asks before it draws.
+function draw.inventory_shown(key)
+    return d3hud.get(key) and d3hud.frame().ui.inventory or false
+end
+
 -- text with a drop shadow
 function draw.shadowed(x, y, color, text, scale)
     d3hud.draw_text(x + 1, y + 1, draw.BLACK, text, scale)

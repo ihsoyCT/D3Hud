@@ -41,8 +41,8 @@ example `C:\Games\D3Hud`. No installer and no extra runtimes.
 3. After a few seconds the minimap markers appear. The first start scans the game's
    memory (a few seconds up to ~15 s); later starts against the same running game
    are much faster because the found addresses are cached.
-4. Hover the small tabs in the bottom-right corner to peek at the panels. Press **F8**
-   to make the overlay clickable, click a tab to pin its panel open, and open
+4. Hover the small tabs in the bottom-right corner to peek at the panels. Hold **Ctrl** and click a tab
+   to pin its panel open (the mouse is taken only while Ctrl is held over a panel; change the key in Settings > General), and open
    **Settings** to configure everything.
 
 To quit, press **End**. The reader stops with the overlay.
@@ -66,9 +66,14 @@ at any resolution). If it ever cannot, or the zoom is off, adjust it in **Settin
 
 **Items and drops**
 - Labels over legendary and set items on the ground, with *Ancient* / *Primal* in front;
-  filters, colours and size are configurable.
+  filters, colours and size are configurable. Like TurboHUD, ancient and primal drops get a filled plate (orange for
+  legendary, green for set, a red border for primal), every drop gets a ring on the floor (bigger and pulsing for
+  ancient/primal), and an item that is in one of your **Armory loadouts** gets a red label whatever its rarity.
 - **Item badges** on inventory and stash icons: `A` (ancient), `P` (primal), with the
-  Caldesann's augment rank in front (`125A`).
+  Caldesann's augment rank in front (`125A`). Items that are in one of your **Armory loadouts** get a
+  small shield icon (corner and colour in the Items settings), so you can tell gear you keep for a loadout from the rest.
+  The rank of the **legendary gem** socketed into an item is written on the item (bottom right), and a **Horadric Cache**
+  shows its act and level (`A3: T10`, bottom right).
 - A card for **unidentified** items that shows what they really are (name, ancient/primal)
   when the game shows their tooltip.
 - **Drops panel**: a session log, drops per hour, ancient/primal counts, a list of runs
@@ -94,21 +99,33 @@ at any resolution). If it ever cannot, or the zoom is off, adjust it in **Settin
 - You mark a **safe area** of backpack cells that are never touched. The safe area and its
   editor are shown only at the salvage tab (can be turned off).
 - Rules: which rarities, keep every ancient / primal, keep ancient and primal versions of
-  worn items, never-salvage item types, a limit per run, extra delay, a confirm step.
+  worn items, items in an **Armory loadout** (on by default), never-salvage item types, a never-salvage list of item names (a part of the name is enough, e.g.
+  "Puzzle Ring"; names separated by `;`), a limit per run, extra delay, a confirm step.
 - Uses the game's own **salvage all blue / yellow** buttons when it is safe (no protected
   item of that colour in the bag), then clicks the rest quickly, with legendary and set items
   confirmed automatically.
 - Items marked for salvage get a red mark while the tab is open.
 
+**Kanai's Cube: upgrade rares** (sends mouse clicks to the game; Esc or moving the mouse stops it)
+- Turns the rares in your backpack into legendaries with the cube's *Upgrade Rare Item* recipe: it right-clicks a rare into
+  the cube, presses Fill and Transmute, and flips a page forward and back, over and over.
+- Open the cube on the **Upgrade Rare** page. A panel appears under *Transmute*. The first time it asks you to confirm
+  "This is the Upgrade Rare page" (the overlay cannot read the page number, so it remembers how that page looks to it).
+  After that the button *Upgrade N rare(s)* shows how many it will do (limited by your materials and the run limit).
+- Safe by default: a confirm click, a limit of 100 per run, and rares marked "keep" by the salvage rules or in an Armory
+  loadout are never used. A rare the game gives back (below level 70) is skipped from then on; three in a row stop the run.
+- It stops at once on Esc, moving the mouse, the game losing focus, closing the cube or the inventory, leaving the page, or
+  running out of materials. Settings > Kanai's Cube has the options.
+
 **The HUD itself**
 - Panels (Info, Drops, Items, Actors, Settings) start as small tabs in a screen corner.
-  Hover to peek, F8 + click to pin, drag a title bar to move, the X in the title bar of a pinned panel closes it again; positions are remembered.
+  Hover to peek, Ctrl + click to pin, drag a title bar to move, the X in the title bar of a pinned panel closes it again; positions are remembered.
 - Text uses the Windows font Segoe UI (Tahoma or Arial if it is missing) at 16 px; "UI scale" in Settings > General makes everything larger or smaller. Rebindable hotkeys, profiles (save/load whole setups), UI scale, dock options,
   compact mode, reader autostart and on-screen diagnostics.
 
 ## Settings
 
-Open **Settings** (the cogwheel, always the last tab of the dock; pin it with F8 + click; it does not open on hover). The window
+Open **Settings** (the cogwheel, always the last tab of the dock; Ctrl + click to pin it; it does not open on hover). The window
 can be resized by dragging its bottom-right corner, and the size is remembered.
 
 | Page | What is there |
@@ -120,6 +137,7 @@ can be resized by dragging its bottom-right corner, and the size is remembered.
 | Minimap | Placement and zoom, global marker options, a table with every actor kind |
 | Ground labels | Which items get labels, text size, colours |
 | Auto salvage | Safe area, rules, speed options, run safety, preview colour |
+| Kanai's Cube | Confirm step, run limit, extra delay, Armory protection, the learned Upgrade Rare page |
 | Reader / diagnostics | Autostart the reader, publish rate, on-screen diagnostics, open the settings folder, reset everything |
 | Plugins | Every loaded plugin with an *enabled* checkbox, its status, the time it costs per frame and its log; the **Move on-screen boxes** button; plugins add their own pages and options here |
 
@@ -145,7 +163,9 @@ Small Lua scripts in the `plugins` folder add features without rebuilding the pr
 - **Damage meter** (`plugins/damagemeter`) measures the damage you deal to champions, rares and bosses from how their
   life falls: current DPS, the peak, the total and duration of each fight, a prediction of how long the elites on
   the screen will live, and your records. It shows in a **DPS** tab of the dock and optionally as a box on the
-  screen. Trash is not counted (its life is not read).
+  screen. Trash is not counted (its life is not read), and neither are copies of monsters (an Illusionist's
+  illusions): their life is no target and they vanish with what is left of it. Unusually large single steps of life
+  are written to the plugin's log (Settings > Plugins) so an odd number can be traced to the monster that caused it.
 
 - **Effects** (`plugins/effects`) lists what is running on your character with the time left, in an **Effects** tab of
   the dock: cooldowns (health potion, the cheat death cooldown) and buffs (pylons, shrines), the soonest to end first,
@@ -157,8 +177,9 @@ Small Lua scripts in the `plugins` folder add features without rebuilding the pr
   right to about a tenth of a second.
 
 - **Convention** (`plugins/convention`) counts down to the element you want from the Ring of Convention of Elements. The
-  ring moves on every 4 seconds and the order of the elements differs between hero classes, so the plugin learns the
-  order by watching the ring (one lap) and learns it again when you change hero. Press *mine* in the **Convention** tab
+  ring moves on every 4 seconds through the elements of your hero class in alphabetical order (the plugin has the
+  list of every class, so it knows the order from the first element; only for an unknown class, or if the game
+  disagrees, it falls back to learning the order by watching one lap). Press *mine* in the **Convention** tab
   next to the element you want (Fire, Cold, Lightning, ...), once per hero class. Then the element's icon and "Fire in 6.3"
   are drawn on the screen in the colour of the element, turning yellow just before, and "FIRE NOW 2.1" while it is active.
 
@@ -185,6 +206,10 @@ Small Lua scripts in the `plugins` folder add features without rebuilding the pr
 - **Materials** (`plugins/materials`) lists your gold, blood shards, Greater Rift keystones and crafting materials (the numbers of
   the game's material panel) in a dock panel, with what you gained since you started. While the inventory is open a table of four
   rows (other, bounty, crafting, Hellfire) shows them on the screen, each with a small label over its number; move it like the other boxes.
+- **Kanai's Cube** (`plugins/cube`) shows the powers that are active in the cube right now (weapon, armor, jewelry and, once something
+  is in it, the universal slot) in a box that appears only while the inventory is open; move it like the other boxes. The reader
+  finds the cube in the game's memory by the list of items you have extracted (so a character that has extracted nothing shows
+  nothing yet).
 
 **Moving the plugins' boxes.** What the plugins draw on the screen (the Convention countdown, the DPS lines, the list of
 health bars, the time split, the effect bars) sits in boxes you can move. Press **Move on-screen boxes** on Settings >
@@ -206,11 +231,10 @@ the game has the focus.
 
 | Key | Action |
 |---|---|
-| F7 | Cycle the map orientation |
-| F8 | Make the overlay clickable / click-through |
+| F8 | Capture the mouse everywhere (only needed to calibrate the minimap) |
 | F9 | Show or hide the panels |
 | End | Quit |
-| Esc / moving the mouse | Stop a running auto salvage |
+| Esc / moving the mouse | Stop a running auto salvage or cube upgrade |
 
 Typing into a text field (stash search, profile name) works: the overlay takes the
 keyboard while a field is active and gives it back to the game afterwards.
@@ -240,13 +264,15 @@ D3Hud.Reader.exe --attach "Diablo III64" --publish     # live snapshots for the 
         [--hz N]                                       #   publish rate (default 60)
         [--sno <path>]                                 #   actor table (default: next to the exe)
 D3Hud.Reader.exe --attach "Diablo III64" --actors      # one-shot dump of drawable actors
-D3Hud.Reader.exe --attach "Diablo III64" --items       # equipped and backpack items
+D3Hud.Reader.exe --attach "Diablo III64" --items       # equipped and backpack items ([armory] marks those in a loadout)
 D3Hud.Reader.exe --attach "Diablo III64" --affixes     # research: where do elites keep their affixes (see analysis/MONSTER_AFFIXES.md)
 D3Hud.Reader.exe --attach "Diablo III64" --player-attrs [--seconds N]
                                                        # research: the player's attributes (buffs, cooldowns), then what changes
 D3Hud.Reader.exe --attach "Diablo III64" --nearby [--radius R] [--seconds N]
                                                        # research: actors near you that the map does not keep (ground effects, skill effects)
 D3Hud.Reader.exe --attach "Diablo III64" --wallet      # gold, blood shards and crafting materials, as the reader reads them
+D3Hud.Reader.exe --attach "Diablo III64" --armory-scan # research: the loadout tables in memory, entry by entry
+D3Hud.Reader.exe --attach "Diablo III64" --cube-scan   # research: socketed gems and Kanai's Cube (the extracted list and the four active powers)
 D3Hud.Reader.exe --attach "Diablo III64" --stacks      # research: every placed item with its stack count (gems)
 D3Hud.Reader.exe --attach "Diablo III64" --find-values 7338,9174,6797
                                                        # research: where in memory do these numbers sit together
@@ -329,7 +355,7 @@ running exe.
 - **Markers are offset from the game's minimap**: Settings > Minimap says whether the game's
   minimap was found. If not, turn off *follow automatically* and set the position and radius by hand
   (press Save). If the markers are too spread out or too bunched up, change *zoom*; if they are
-  rotated, press F7 to cycle the orientation.
+  rotated, that is a bug: the orientation is fixed (the one confirmed in-game), please report it.
 - **The first start takes long**: the reader scans the game's memory once; the result is
   cached for the running game.
 - **Salvage stops with "an item did not salvage"**: the game missed a click. Raise

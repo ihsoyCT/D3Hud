@@ -12,6 +12,8 @@ namespace d3hud {
 
 bool DecodeAcdItem(const uint8_t* rec, uint32_t index, AcdItemRecord* out) {
     memcpy(&out->acd, rec, 4);
+    memcpy(&out->annId, rec + 0x88, 4);
+    memcpy(&out->parentAcd, rec + 0x120, 4);
     if (out->acd == 0xFFFFFFFF || (out->acd & 0xFFFF) != index) return false;
     uint32_t unid;
     memcpy(&out->sno, rec + 0x90, 4);

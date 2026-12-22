@@ -33,6 +33,7 @@ constexpr uint32_t kAttrAncientRank = 413;       // 1 ancient, 2 primal
 constexpr uint32_t kAttrUnidentified = 414;      // 1 = unidentified (gear and consumables)
 constexpr uint32_t kAttrItemStackQuantityHi = 400;  // stack size of gems and materials: Hi<<32 | Lo (the tsv's 395/396 + 5)
 constexpr uint32_t kAttrItemStackQuantityLo = 401;
+constexpr uint32_t kAttrJewelRank = 1403;        // Jewel_Rank (tsv 1398 + 5): the rank of a legendary gem, on the gem
 constexpr uint32_t kAttrAugmentGemRank = 432;    // CubeEnchantedGemRank: Caldesann's Despair augment
 constexpr uint32_t kAttrHitpointsCur = 115;       // float bits; monsters keep their current life here
 constexpr uint32_t kAttrHitpointsMaxTotal = 124;  // float bits

@@ -34,8 +34,8 @@ end
 
 local function area_list()
     local list, seen = {}, {}
-    for name in string.gmatch(d3hud.get("areas"), "[^,]+") do
-        name = clean((string.gsub(name, "^%s*(.-)%s*$", "%1")))
+    for _, name in ipairs(fmt.split_list(d3hud.get("areas"))) do
+        name = clean(name)
         if name ~= "" and not seen[name] then
             seen[name] = true
             list[#list + 1] = name
@@ -132,7 +132,7 @@ local function section(ui, title, data)
     ui.text_disabled(string.format("total %s", fmt.hms(all)))
 end
 
--- A dock panel: hover its tab ("Time") to peek at the split, F8 + click to keep it open.
+-- A dock panel: hover its tab ("Time") to peek at the split, Ctrl + click to keep it open.
 d3hud.panel{
     id = "split", title = "Time",
     draw = function(ui)
