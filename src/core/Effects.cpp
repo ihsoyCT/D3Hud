@@ -78,26 +78,37 @@ void ExtractEffects(const std::vector<AttribEntry>& attrs, std::vector<EffectSna
 }
 
 void GameClock::Update(double nowMs, const EffectSnapshot* fx, size_t n) {
+    if (n == 0) return;  // nothing to learn; what was listed before is remembered (a loading screen hides it for a moment)
     const double est = valid_ ? anchorTick_ + (nowMs - anchorMs_) * (kTicksPerSecond / 1000.0) : 0.0;
+    const double unseenMs = nowMs - listedMs_;
+    listedMs_ = nowMs;
     // the newest start tick that changed since the previous poll was set within this poll interval
-    bool haveFresh = false;
+    bool haveFresh = false, carriedOver = false;
     int32_t freshStart = 0;
     std::unordered_map<uint64_t, int32_t> now;
     now.reserve(n);
     for (size_t i = 0; i < n; ++i) {
         now[EffectKey(fx[i])] = fx[i].startTick;
         const auto it = lastStart_.find(EffectKey(fx[i]));
-        if (it != lastStart_.end() && it->second == fx[i].startTick) continue;
+        if (it != lastStart_.end() && it->second == fx[i].startTick) {
+            carriedOver = carriedOver || fx[i].startTick > 0;
+            continue;
+        }
         if (!haveFresh || fx[i].startTick > freshStart) {
             freshStart = fx[i].startTick;
             haveFresh = true;
         }
     }
     lastStart_ = std::move(now);
+    // Every game counts from 0 again. After a while without any effects (the menu, a loading screen) this is another game
+    // when nothing from before is there any more and all there is began before that while: in the same game it would have
+    // been listed then.
+    const bool otherGame = valid_ && haveFresh && !carriedOver && unseenMs > 1000.0 &&
+                           freshStart < est - unseenMs * (kTicksPerSecond / 1000.0) - 90.0;
     // Adopt it when the extrapolation is certainly too low (the start is in its future) or far too high
     // (e.g. the game paused); otherwise keep the anchor and its steadier extrapolation. Starts that are
     // far in the past are old stacks being decremented, not "now".
-    if (haveFresh && (!valid_ || freshStart > est || est - freshStart > 90.0) && (!valid_ || est - freshStart <= 180.0)) {
+    if (haveFresh && (!valid_ || otherGame || freshStart > est || (est - freshStart > 90.0 && est - freshStart <= 180.0))) {
         anchorTick_ = freshStart;
         anchorMs_ = nowMs;
         valid_ = true;
@@ -108,7 +119,8 @@ void GameClock::Update(double nowMs, const EffectSnapshot* fx, size_t n) {
     // the clock back every poll: that froze every time left. So only effects that ended recently count, and the
     // newest end among them wins (a stale one is older than a genuine one).
     const double cur = anchorTick_ + (nowMs - anchorMs_) * (kTicksPerSecond / 1000.0);
-    // When nothing is running any more by the estimate, even old ends count: that is what a long pause looks like.
+    // When nothing is running any more by the estimate, even old ends count: that is what a long pause looks like, or
+    // another game. If something has just begun then, its start tells the time; its end can be ten minutes away.
     double pullTo = -1, pullToAny = -1;
     bool running = false;
     for (size_t i = 0; i < n; ++i) {
@@ -118,7 +130,7 @@ void GameClock::Update(double nowMs, const EffectSnapshot* fx, size_t n) {
         pullToAny = std::max(pullToAny, fx[i].endTick + 30.0);
         if (behind <= kStaleEndTicks) pullTo = std::max(pullTo, fx[i].endTick + 30.0);
     }
-    if (!running) pullTo = pullToAny;
+    if (!running) pullTo = haveFresh ? freshStart : pullToAny;
     if (pullTo >= 0) {
         anchorTick_ = pullTo;
         anchorMs_ = nowMs;

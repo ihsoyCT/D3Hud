@@ -78,8 +78,9 @@ at any resolution). If it ever cannot, or the zoom is off, adjust it in **Settin
 - A card for **unidentified** items that shows what they really are (name, ancient/primal)
   when the game shows their tooltip.
 - **Drops panel**: a session log, drops per hour, ancient/primal counts, a list of runs
-  (one per world visit) with their own counts, optional sound/flash alert for primal or
-  ancient drops, CSV export.
+  (one per rift, with all its floors; stays outside of rifts if you want them) with their own counts, optional
+  sound/flash alert for primal or ancient drops, CSV export.
+- **Items panel**: everything you wear and carry, and what the salvage rules say about it: *salvage*, or why it is kept.
 - Optional run timer at the top of the screen.
 
 **Rifts**
@@ -104,8 +105,8 @@ at any resolution). If it ever cannot, or the zoom is off, adjust it in **Settin
   never-salvage list of item names (a part of the name is enough, e.g. "Puzzle Ring"; names separated by `;`), a limit per
   run, extra delay, a confirm step (the button wants a second click; on by default).
 - Uses the game's own **salvage all blue / yellow** buttons when it is safe (no protected
-  item of that colour in the bag), then clicks the rest quickly, with legendary and set items
-  confirmed automatically.
+  item of that colour in the bag, and all of them within the run limit), then clicks the rest quickly, with legendary
+  and set items confirmed automatically.
 - Items marked for salvage get a red mark while the tab is open.
 
 **Kanai's Cube: upgrade rares** (sends mouse clicks to the game; Esc or moving the mouse stops it)
@@ -174,8 +175,8 @@ Small Lua scripts in the `plugins` folder add features without rebuilding the pr
 
 - **Effects** (`plugins/effects`) lists what is running on your character with the time left, in an **Effects** tab of
   the dock: cooldowns (health potion, the cheat death cooldown) and buffs (pylons, shrines), the soonest to end first,
-  highlighted in yellow below 5 seconds. By default it shows only the important ones: pylons, shrines, cheat death and the
-  health potion. A selector at the bottom of the tab switches to *Without noise* (everything except item powers that renew
+  highlighted in yellow below 5 seconds. By default it shows only the important ones: pylons, shrines, cheat death (the
+  Enchantress' and the classes' own passives) and the health potion. A selector at the bottom of the tab switches to *Without noise* (everything except item powers that renew
   themselves every second and the statuses monsters put on you) or *Everything*; hover an entry for the game's name and
   number of the power, and add the numbers of powers you care about to the options to make them important too. The same
   list can also be drawn as bars on the screen. The times follow the game's clock, which the program estimates; they are
@@ -206,8 +207,9 @@ Small Lua scripts in the `plugins` folder add features without rebuilding the pr
 - **Names.** Monsters, items and powers show the game's English names where the game has them (`names_en.tsv`, built from the
   game's own text by `tools/build_names_en.py`); the rest keep their internal names.
 - **Player stats** (`plugins/playerstats`) shows what the reader knows about the character: life, resources, level and
-  paragon, paragon experience per hour, defences, speeds, the equipped skills with their runes and cooldowns, and how well the
-  reader sees the game (which of its data sources are found, stale or missing).
+  paragon, paragon experience per hour (counted over level-ups too, whether the tab is open or not), defences, speeds, the
+  equipped skills with their runes and cooldowns, and how well the reader sees the game (which of its data sources are found,
+  stale or missing).
 - **Materials** (`plugins/materials`) lists your gold, blood shards, Greater Rift keystones and crafting materials (the numbers of
   the game's material panel) in a dock panel, with what you gained since you started. While the inventory is open a table of four
   rows (other, bounty, crafting, Hellfire) shows them on the screen, each with a small label over its number; move it like the other boxes.

@@ -280,7 +280,8 @@ struct PluginHost::HostFns {
         r.id = it.id;
         r.sno = it.snoId;
         r.rarity = static_cast<int32_t>(it.rarity);
-        r.verdict = static_cast<int32_t>(it.verdict);
+        const HudRenderer& hud = g_host->renderer_;
+        r.verdict = static_cast<int32_t>(VerdictOf(WhyKept(it, hud.safeArea(), hud.salvageRules(), s->items, s->itemCount)));
         r.flags = (it.ancient ? D3H_FLAG_ANCIENT : 0u) | (it.primal ? D3H_FLAG_PRIMAL : 0u) |
                   (it.bonus ? D3H_FLAG_BONUS : 0u) | (it.identified ? 0u : D3H_FLAG_UNIDENTIFIED);
         r.location = it.location;
@@ -716,9 +717,9 @@ void PluginHost::DrawSettingsOf(const std::string& plugin) {
                 break;
             }
             case D3H_SETTING_STRING: {
-                char buf[512] = {};
-                if (settings_.GetString(d->key, s)) strncpy_s(buf, sizeof(buf), s.c_str(), _TRUNCATE);
-                if (ImGui::InputText(d->label.c_str(), buf, sizeof(buf))) changed = settings_.SetString(d->key, buf);
+                std::string buf(PluginSettings::kMaxString + 1, '\0');  // room for all of it: the rest would be gone with the first key
+                if (settings_.GetString(d->key, s)) s.copy(buf.data(), PluginSettings::kMaxString);
+                if (ImGui::InputText(d->label.c_str(), buf.data(), buf.size())) changed = settings_.SetString(d->key, buf.c_str());
                 break;
             }
             case D3H_SETTING_CHOICE: {

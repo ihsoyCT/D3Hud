@@ -9,7 +9,8 @@
 // mouse input to the game.
 //
 // Stops at once on: Esc, the user moving the mouse, the game losing focus,
-// the salvage tab or inventory closing, or an item that does not vanish.
+// the salvage tab or inventory closing, an item that does not vanish, or a
+// confirmation that does not close.
 #pragma once
 
 #include <cstdint>
@@ -45,10 +46,12 @@ private:
 
     GameInput& input_;
     Step step_ = Step::Idle;
-    uint64_t nextAt_ = 0, startedAt_ = 0, confirmAt_ = 0;
+    uint64_t nextAt_ = 0, confirmAt_ = 0;
+    uint64_t questionSince_ = 0;   // when the confirmation that is open was first seen; 0 = none is
     bool clickPending_ = false;
     uint64_t clickAt_ = 0, postClickMs_ = 100;
     CursorWatch cursor_;
+    FocusWatch focus_;
     std::vector<Flight> flights_;  // clicked items not yet seen gone
     int batchIdx_ = 0;             // 0 = blue next, 1 = yellow next, 2 = done
     ItemRarity batchQuality_ = ItemRarity::Magic;

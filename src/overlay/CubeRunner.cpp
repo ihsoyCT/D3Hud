@@ -4,7 +4,6 @@
 
 namespace d3hud {
 
-static constexpr uint64_t kFocusGraceMs = 1500;   // after Start: the game regains focus
 static constexpr uint64_t kHoverMs = 40;          // the game wants a hover before it accepts a click
 static constexpr uint64_t kInsertPostMs = 110, kFillPostMs = 110, kTransmutePostMs = 160, kFlipPostMs = 70;
 static constexpr uint64_t kPageTimeoutMs = 1500;  // a page flip must show within this
@@ -20,10 +19,10 @@ void CubeRunner::Start() {
     }
     input_.FocusGame();  // the click that started us came from the overlay's ImGui
     step_ = Step::Pick;
-    startedAt_ = input_.NowMs();
-    nextAt_ = startedAt_ + 150;
+    nextAt_ = input_.NowMs() + 150;
     clickPending_ = false;
     cursor_.Reset();
+    focus_.Start(input_.NowMs());
     itemId_ = 0;
     flipTries_ = attempts_ = refusedInARow_ = done_ = 0;
     status_ = "starting";
@@ -63,8 +62,11 @@ void CubeRunner::Tick(const WorldSnapshot& snap, const CubeKeep& keep) {
     // --- abort conditions (checked every frame) ---
     if (input_.EscPressed()) return Stop("Esc");
     if (cursor_.MovedByUser(input_)) return Stop("mouse moved");
-    if (now - startedAt_ > kFocusGraceMs && !input_.GameHasFocus()) return Stop("game lost focus");
+    const Focus focus = focus_.Check(input_);
+    if (focus == Focus::Lost) return Stop("game lost focus");
+    if (focus == Focus::Refused) return Stop("the game did not get the focus");
     if (!ui.cubeOpen || !ui.cubeRecipesOpen || !ui.inventoryOpen) return Stop("the cube or the inventory was closed");
+    if (focus == Focus::Waiting) return;
 
     float w = 0.f, h = 0.f;
     input_.ViewSize(&w, &h);

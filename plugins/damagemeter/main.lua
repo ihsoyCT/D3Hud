@@ -36,7 +36,12 @@ local BIG_STEP = 0.25   -- a loss of this share of an elite's life in one snapsh
 local odd_logged = 0    -- how many such lines were written: at most 20 per session, so a fight cannot flood the log
 
 local seen = {}       -- id -> { hp, max, name, frac, hurt = time of the last damage }
-local events = {}     -- { t, dmg } of the last seconds, for the rolling DPS and the peak
+-- The damage of the last seconds, oldest first: damage[first..last] = { t, dmg }, one entry per snapshot. Each window over it
+-- (current DPS, peak, prediction) moves along and keeps its own sum. Adding up the list again for every snapshot took longer
+-- and longer the longer a fight went on.
+local damage, first, last = {}, 1, 0
+local windows = {}    -- name -> { seconds, from, to, sum }: damage[from..to] is in the sum
+local open            -- the entry of the snapshot being worked on
 local fight           -- { start, last, total, kills, peak, target = {name, max} } while one is going
 local last_fight      -- the summary of the last finished fight (+ ended = when)
 local history = {}    -- finished fights of this session, newest last
@@ -47,8 +52,35 @@ local function add_damage(t, dmg, name, max)
     if not fight then fight = { start = t, last = t, total = 0, kills = 0, peak = 0 } end
     fight.total = fight.total + dmg
     fight.last = t
-    events[#events + 1] = { t = t, dmg = dmg }
+    if open then
+        open.dmg = open.dmg + dmg
+    else
+        open = { t = t, dmg = dmg }
+        last = last + 1
+        damage[last] = open
+    end
     if not fight.target or max > fight.target.max then fight.target = { name = name, max = max } end
+end
+
+local function forget_damage() damage, first, last, windows = {}, 1, 0, {} end
+
+-- the damage of the last `seconds`; call it once per snapshot for every window
+local function damage_within(name, seconds, t)
+    local w = windows[name]
+    if not w or w.seconds ~= seconds then  -- new, or the user has just changed its length
+        w = { seconds = seconds, from = first, to = first - 1, sum = 0 }
+        windows[name] = w
+    end
+    while w.to < last do
+        w.to = w.to + 1
+        w.sum = w.sum + damage[w.to].dmg
+    end
+    while w.from <= w.to and damage[w.from].t <= t - seconds do
+        w.sum = w.sum - damage[w.from].dmg
+        w.from = w.from + 1
+    end
+    if w.from > w.to then w.sum = 0 end  -- empty is 0, not what rounding has left
+    return w.sum
 end
 
 local function finish(t)
@@ -66,8 +98,12 @@ end
 local function update()
     local f = d3hud.frame()
     local t = f.time_ms / 1000
-    if last_t and (t < last_t or t - last_t > MAX_GAP) then seen, events, fight = {}, {}, nil end
+    if last_t and (t < last_t or t - last_t > MAX_GAP) then
+        seen, fight = {}, nil
+        forget_damage()
+    end
     last_t = t
+    open = nil
 
     local current, remaining, elites = {}, 0, 0
     for _, a in ipairs(d3hud.actors()) do
@@ -120,12 +156,12 @@ local function update()
         end
     end
 
-    local window = d3hud.get("window")
-    while events[1] and events[1].t < t - math.max(15, d3hud.get("ttk_window")) do table.remove(events, 1) end
-    local sum, sum1 = 0, 0
-    for _, e in ipairs(events) do
-        if e.t > t - window then sum = sum + e.dmg end
-        if e.t > t - 1 then sum1 = sum1 + e.dmg end
+    local window, tw = d3hud.get("window"), d3hud.get("ttk_window")
+    local sum, sum1, tsum = damage_within("dps", window, t), damage_within("peak", 1, t), damage_within("ttk", tw, t)
+    local oldest = t - math.max(15, tw)  -- as far back as a window can reach when the user makes it longer
+    while first <= last and damage[first].t < oldest do
+        damage[first] = nil
+        first = first + 1
     end
     if fight then
         fight.peak = math.max(fight.peak, sum1)
@@ -143,11 +179,6 @@ local function update()
     -- moves slowly; the pauses between packs count too (they are part of how fast the fight goes)
     local ttk_dps = 0
     if fight then
-        local tw = d3hud.get("ttk_window")
-        local tsum = 0
-        for _, e in ipairs(events) do
-            if e.t > t - tw then tsum = tsum + e.dmg end
-        end
         ttk_dps = tsum / math.max(1, math.min(tw, t - fight.start))
         local k = 1 - math.exp(-(t - (state.smooth_t or t)) / 4)
         state.smooth_dps = state.smooth_dps and (state.smooth_dps + (ttk_dps - state.smooth_dps) * k) or ttk_dps

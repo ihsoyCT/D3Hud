@@ -4,12 +4,13 @@
 --
 -- Where the numbers come from (all read by the reader, see PLUGIN.md):
 --   the run starts and ends with the game's rift bar; the guardian appears when the bar is full;
---   deaths = difference of the character's death counter; experience = what the paragon counter dropped by;
+--   deaths = difference of the character's death counter; experience = plugins/lib/paragon.lua;
 --   level = "last rift started" of the account; the time left in a greater rift = the timer bar.
 -- Buffs to measure: open "Buffs on you right now" in the panel while the buff is up and click it. The list is the plugin's
 -- "tracked" setting (power number, a colon and a name; comma between entries) and can be edited on the plugin's page.
 
 local fmt = d3hud.require("fmt")
+local gained = d3hud.require("paragon").counter()
 
 if not d3hud.passives then
     d3hud.log("this host is too old for the player data (needs API 10)", "error")
@@ -129,6 +130,8 @@ d3hud.on("snapshot", function()
     local dt = last_ms and now - last_ms or 0
     last_ms = now
     if dt < 0 or dt > MAX_GAP_MS then dt = 0 end
+    local total = gained(p)   -- outside of rifts as well: it has to know the level a run starts with
+    if cur then cur.xp = total - cur.xp0 end   -- also while the bar is gone: the guardian's reward can come after it
     local kind = kind_now(f)
     if not kind then
         if cur then
@@ -141,13 +144,11 @@ d3hud.on("snapshot", function()
     if cur and cur.kind ~= kind then finish() end
     if not p then return end
     if not cur then
-        cur = { kind = kind, active_ms = 0, deaths0 = p.deaths, deaths = 0, xp = 0, last_xp = p.paragon_xp_to_next,
+        cur = { kind = kind, active_ms = 0, deaths0 = p.deaths, deaths = 0, xp = 0, xp0 = total,
                 level = kind == "Greater Rift" and p.last_rift_level or nil, up_ms = {}, tracked = tracked_list() }
     end
     cur.active_ms = cur.active_ms + dt
     cur.deaths = math.max(0, p.deaths - cur.deaths0)
-    if p.paragon_xp_to_next < cur.last_xp then cur.xp = cur.xp + (cur.last_xp - p.paragon_xp_to_next) end
-    cur.last_xp = p.paragon_xp_to_next
     if not cur.boss_ms and f.rift_progress >= 0.999 then cur.boss_ms = cur.active_ms end
     if kind == "Greater Rift" and f.rift_timer_fraction >= 0 then cur.left = math.max(0, (1 - f.rift_timer_fraction) * LIMIT_SECONDS) end
     if #cur.tracked > 0 and dt > 0 then

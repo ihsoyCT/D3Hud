@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "CubeCraft.h"
+#include "RiftTracker.h"
 #include "Salvage.h"
 #include "SceneCells.h"
 #include "Settings.h"
@@ -84,7 +85,8 @@ struct DropStyle {
     int maxEntries = 500;       // oldest entries are dropped past this; 0 = keep all
     bool showRunTimer = false;  // "Run 04:12" at the top centre of the screen
     bool showRift = true;       // "Rift 47%  ETA 1:40" while a rift progress bar is open
-    int minRunSeconds = 30;     // shorter world visits are not listed as runs (town hops)
+    int minRunSeconds = 30;     // shorter ones are not listed as runs
+    bool runsElsewhere = false; // list the stays outside of rifts (a bounty zone, the town) as well
 };
 
 struct MinimapLayout {
@@ -401,22 +403,23 @@ private:
     char searchQuery_[64] = {};
     bool stashWasOpen_ = false;  // to clear the search when the stash closes
     void DrawDropSettings();
-    // Runs: one per world visit (the world id changes), with their own drop counts.
+    // Runs: one per rift or stay in another place, with their own drop counts.
     struct RunEntry {
         char start[9] = {};  // local wall-clock HH:MM:SS
         double seconds = 0.0;
-        uint32_t world = 0;
+        int rift = 0;        // RiftTracker's number; 0 = no rift
+        bool greater = false;
+        uint32_t place = 0;  // outside of rifts: WorldSnapshot::worldSnoId
         int drops = 0, ancient = 0, primal = 0;
     };
     void UpdateRuns(const WorldSnapshot& snap);
     void ResetSession();
     void DrawRunTimer(const WorldSnapshot& snap);
-    std::vector<std::pair<double, float>> riftSamples_;  // (time, progress) while a rift bar is open
+    RiftTracker rift_;
     std::vector<RunEntry> runs_;  // finished runs, oldest first
     RunEntry run_;                // the current one
     bool haveRun_ = false;
     double runStartT_ = 0.0, sessionStartT_ = -1.0;
-    double grStartT_ = -1.0;  // when the overlay first saw the greater-rift bar (its 15 min timer start, estimated)
     int sessDrops_ = 0, sessAncient_ = 0, sessPrimal_ = 0, sessBonus_ = 0;  // legendary/set, ancient, primal, bonus
     void DrawReaderSettings();
     void DrawDiagnostics(const WorldSnapshot& snap, const HudOptions& opt, double fps);
@@ -432,6 +435,7 @@ private:
     double salvageArmedUntil_ = 0.0;  // first click of a confirmed salvage start
     double cubeArmedUntil_ = 0.0;     // first click of a confirmed cube start
     bool captureReady_ = false;  // no key held since the capture began
+    bool hotkeyPageDrawn_ = false;  // in the last frame
     int captureHotkey_ = -1;  // hotkey action waiting for a key press, or -1
     void DrawSalvageSettings();
     static constexpr int kPanels = MinimapLayout::kPanelCount;
@@ -474,7 +478,7 @@ private:
         char time[9] = {};  // local wall-clock HH:MM:SS when first seen
     };
     std::vector<DropEntry> drops_;
-    std::unordered_map<uint64_t, size_t> dropIndex_;  // item (acd) id -> drops_ index
+    std::unordered_map<uint64_t, uint32_t> dropsSeen_;  // item (acd) id -> its SNO, of every drop counted this session
     void DrawInfo(const WorldSnapshot& snap, const HudOptions& opt, double fps, const char* sourceName);
     int selectedRow_ = -1;
     ImGuiTextFilter filter_;
@@ -482,7 +486,5 @@ private:
     std::filesystem::path layoutPath_;
     const char* layoutStatus_ = "";
 };
-
-const char* VerdictName(SalvageVerdict v);
 
 }  // namespace d3hud

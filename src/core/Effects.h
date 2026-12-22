@@ -83,7 +83,8 @@ public:
     [[nodiscard]] int32_t Tick(double nowMs) const;
 
 private:
-    std::unordered_map<uint64_t, int32_t> lastStart_;  // (kind, power, slot) -> start tick at the previous poll
+    std::unordered_map<uint64_t, int32_t> lastStart_;  // (kind, power, slot) -> start tick when effects were last listed
+    double listedMs_ = 0;                              // when that was
     bool valid_ = false;
     double anchorMs_ = 0;
     double anchorTick_ = 0;

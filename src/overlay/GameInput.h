@@ -49,4 +49,29 @@ private:
     bool placed_ = false;
 };
 
+// Whether the game has the focus during a run. Windows may take a moment to give it to the game after the start, or
+// refuse it: until it is there nothing may be clicked, because the click would go to whatever window lies in front.
+enum class Focus { Ready, Waiting, Refused, Lost };
+
+class FocusWatch {
+public:
+    void Start(uint64_t nowMs) {
+        startedAt_ = nowMs;
+        had_ = false;
+    }
+    [[nodiscard]] Focus Check(const GameInput& input) {
+        if (input.GameHasFocus()) {
+            had_ = true;
+            return Focus::Ready;
+        }
+        if (had_) return Focus::Lost;
+        return input.NowMs() - startedAt_ > kGraceMs ? Focus::Refused : Focus::Waiting;
+    }
+
+private:
+    static constexpr uint64_t kGraceMs = 1500;
+    uint64_t startedAt_ = 0;
+    bool had_ = false;
+};
+
 }  // namespace d3hud

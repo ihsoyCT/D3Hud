@@ -28,6 +28,8 @@
 #include "ItemSearch.h"
 #include "ItemTags.h"
 #include "Paths.h"
+#include "Profiles.h"
+#include "RiftTracker.h"
 #include "Salvage.h"
 #include "SceneCells.h"
 #include "SceneTable.h"
@@ -440,6 +442,7 @@ static void TestSalvageRules() {
     // the never-by-name list: part of the display name, any case, ';' between entries
     rules.neverNames = "Puzzle Ring;  oculus ";
     CHECK(!IsSalvageCandidate(it, safe, rules, worn, n));
+    CHECK(WhyKept(it, safe, rules, worn, n) == KeepReason::NeverName);
     rules.neverNames = "Puzzle Ring; ;Stone of Jordan";
     CHECK(IsSalvageCandidate(it, safe, rules, worn, n));  // other names and empty entries change nothing
     CHECK(NameInList("puzzle ring", "Puzzle Ring"));
@@ -477,6 +480,51 @@ static void TestSalvageRules() {
     CHECK(IsSalvageCandidate(g, safe, r2, nullptr, 0));  // only boots are protected
     CHECK(GearFamily("Helm_Necromancer") == GearFamily("Helm") && GearFamily("Ring") != GearFamily("Amulet"));
     CHECK(GearFamily("Axe2H") == GearFamily("Sword") && GearFamily("Axe2H") == kGearFamilyCount - 1);
+}
+
+// Each rule says why it keeps an item, which is what the Items panel shows.
+static void TestKeepReasons() {
+    SafeArea safe;
+    safe.Toggle(0, 0);
+    SalvageRules rules;
+    rules.keepAncient = true;
+    rules.rarityMask &= ~(1u << static_cast<int>(ItemRarity::Magic));
+    rules.neverFamilies = 1u << GearFamily("Amulet");
+    rules.neverNames = "puzzle";
+    ItemSnapshot worn;
+    worn.location = 11;
+    strcpy_s(worn.name, "Oculus Ring");
+    ItemSnapshot ring;
+    ring.location = kItemLocationBackpack;
+    ring.gridX = 5;
+    ring.rarity = ItemRarity::Legendary;
+    strcpy_s(ring.typeName, "Ring");
+    strcpy_s(ring.name, "Oculus Ring");
+    const auto why = [&](auto&& change, bool keepAncient = true) {
+        ItemSnapshot it = ring;
+        change(it);
+        SalvageRules r = rules;
+        r.keepAncient = keepAncient;
+        const KeepReason reason = WhyKept(it, safe, r, &worn, 1);
+        CHECK((reason == KeepReason::None) == IsSalvageCandidate(it, safe, r, &worn, 1));
+        return reason;
+    };
+    CHECK(why([](ItemSnapshot&) {}) == KeepReason::None);
+    CHECK(why([](ItemSnapshot& it) { it.location = kItemLocationStash; }) == KeepReason::NotInBackpack);
+    CHECK(why([](ItemSnapshot& it) { it.rarity = ItemRarity::Unknown; }) == KeepReason::NotRead);
+    CHECK(why([](ItemSnapshot& it) { it.bonus = 1; }) == KeepReason::NotGear);
+    CHECK(why([](ItemSnapshot& it) { strcpy_s(it.typeName, "Gem"); }) == KeepReason::NotGear);
+    CHECK(why([](ItemSnapshot& it) { it.gridX = 0; }) == KeepReason::SafeArea);
+    CHECK(why([](ItemSnapshot& it) { strcpy_s(it.typeName, "Amulet"); }) == KeepReason::NeverType);
+    CHECK(why([](ItemSnapshot& it) { strcpy_s(it.name, "Puzzle Ring"); }) == KeepReason::NeverName);
+    CHECK(why([](ItemSnapshot& it) { it.rarity = ItemRarity::Magic; }) == KeepReason::Quality);
+    CHECK(why([](ItemSnapshot& it) { it.primal = it.ancient = 1; }) == KeepReason::Primal);
+    CHECK(why([](ItemSnapshot& it) { it.ancient = 1; }) == KeepReason::Ancient);
+    CHECK(why([](ItemSnapshot& it) { it.ancient = 1; }, false) == KeepReason::Equipped);
+    CHECK(why([](ItemSnapshot& it) { it.armory = 1; }) == KeepReason::Armory);
+    for (int r = 0; r <= static_cast<int>(KeepReason::Armory); ++r) CHECK(strcmp(KeepReasonText(static_cast<KeepReason>(r)), "?") != 0);
+    CHECK(VerdictOf(KeepReason::None) == SalvageVerdict::Junk && VerdictOf(KeepReason::Primal) == SalvageVerdict::Keep);
+    CHECK(VerdictOf(KeepReason::NotInBackpack) == SalvageVerdict::Unknown && VerdictOf(KeepReason::NotRead) == SalvageVerdict::Unknown);
 }
 
 extern "C" int HostApiCCheck(void);
@@ -570,6 +618,9 @@ static void TestSettingsTable() {
     CHECK(n == 10 && f == 0.f && rgb == 0xFFFFFFu && mask == 0xFF && !on && shape == Shape::A);
     CHECK(t.LoadText("shape=7") == 1 && shape == Shape::C);
     CHECK(!t.Has("oldOn") || t.Has("on"));
+
+    CHECK((SettingsTable::KeysOf("# n=3\r\n n = 99 \r\n\nnoequals\nplugin.a.b=1=2\nlast=") == std::vector<std::string>{"n", "plugin.a.b", "last"}));
+    CHECK(SettingsTable::KeysOf("").empty());
 
     // a text field: kept as typed (inner spaces, ';'), trimmed at the ends, one line, cut at its limit
     std::string words = "Puzzle Ring; Stone";
@@ -906,6 +957,43 @@ static void TestGameClock() {
     CHECK(s.Tick(1000) == 3060);
     s.Update(2000, g3.data(), g3.size());
     CHECK(s.Tick(2000) == 3120);  // the stale buff ended 2700 ticks ago: ignored
+
+    // Another game counts from 0 again. Its first timed buff can be a long one, which neither starts after the old game's
+    // time nor has ended by it.
+    for (const int32_t oldTick : {500000, 30000}) {
+        GameClock g;
+        const EffectSnapshot before[] = {buff(1, oldTick, oldTick + 90), buff(2, oldTick - 50, oldTick + 1800)};
+        g.Update(0, before, 2);
+        CHECK(g.Tick(0) == oldTick);
+        const EffectSnapshot pylon = buff(3, 2000, 38000);
+        g.Update(40000, &pylon, 1);  // 40 s of menu and loading later: ten minutes of the buff are left
+        CHECK(g.Tick(40000) == 2000);
+        g.Update(41000, &pylon, 1);
+        CHECK(g.Tick(41000) == 2060);
+        // even a buff the old game had as well
+        GameClock h;
+        h.Update(0, before, 2);
+        const EffectSnapshot again = buff(2, 2000, 38000);
+        h.Update(40000, &again, 1);
+        CHECK(h.Tick(40000) == 2000);
+    }
+    // A loading screen in the same game shows no effects for a while, or none are read. What was there before is known
+    // again afterwards, and what is new began meanwhile: neither is another game.
+    GameClock l;
+    const EffectSnapshot running = buff(1, 100000, 136000), other = buff(2, 101500, 101560);
+    l.Update(0, &running, 1);
+    l.Update(20000, &running, 1);
+    l.Update(20100, nullptr, 0);
+    l.Update(30000, &running, 1);
+    CHECK(l.Tick(30000) == 101800);
+    l.Update(35000, &other, 1);  // began at 101500, while nothing was read
+    CHECK(std::abs(l.Tick(35000) - 102100) <= 90 || l.Tick(35000) == 101500);
+    // a stack that ends shows the older one below it: known as before, and never another game while effects are listed
+    GameClock k;
+    const EffectSnapshot upper = buff(1, 50000, 50600), lower = buff(1, 49700, 50900);
+    k.Update(0, &upper, 1);
+    k.Update(100, &lower, 1);
+    CHECK(k.Tick(100) == 50006);
 }
 
 static void TestPlayerStats() {
@@ -1856,6 +1944,67 @@ static void TestTimeTracker() {
 }
 
 // The shared Lua libraries (plugins/lib): d3hud.require, and the standard way to draw.
+// The instruction budget counts everything a call of the plugin sets in motion, and nothing in the plugin can go on after it.
+static void TestLuaBudget() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / L"d3hud_budget";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const d3h_host host = fake::MakeHost();
+    std::string err;
+    const auto load = [&](const char* folder, const std::string& code) {
+        fake::g.Reset();
+        auto p = LuaPlugin::Load(WritePlugin(root, folder, code), host, err);
+        CHECK(p != nullptr);
+        if (p == nullptr) fprintf(stderr, "%s: %s\n", folder, err.c_str());
+        return p;
+    };
+    const std::pair<const char*, const char*> endless[] = {
+        {"plain", "while true do end"},
+        {"pcall", "while true do pcall(function() while true do end end) end"},
+        {"nested", "local function f(n) while true do if n > 0 then pcall(f, n - 1) end end end f(5)"},
+        {"coroutines", "while true do coroutine.wrap(function() pcall(function() while true do end end) end)() end"},
+        {"halves", "for k = 1, 2 do coroutine.wrap(function() local n = 0 for i = 1, 600000 do n = n + 1 end end)() end"},
+        {"handler", "xpcall(function() while true do end end, function() while true do end end)"},
+        {"close", "coroutine.wrap(function()\n"
+                  "  local x <close> = setmetatable({}, { __close = function() while true do end end })\n"
+                  "  while true do end\n"
+                  "end)()"},
+        {"closed", "local co = coroutine.create(function() while true do end end)\n"
+                   "while true do coroutine.resume(co) coroutine.close(co) end"}};
+    for (const auto& [name, body] : endless) {
+        const auto p = load(name, std::string("d3hud.on('frame', function()\n") + body + "\nend)");
+        if (p == nullptr) continue;
+        for (int call = 1; call <= 2; ++call) {
+            fake::Fire(D3H_EVENT_FRAME);
+            CHECK(p->errorCount() == call && p->lastError().find("instructions") != std::string::npos);
+            if (p->errorCount() != call) fprintf(stderr, "%s: %d error(s) after %d call(s): %s\n", name, p->errorCount(), call, p->lastError().c_str());
+        }
+    }
+    // every call has a budget of its own, also for a coroutine that goes on from frame to frame
+    const auto steady = load("steady", "local co = coroutine.wrap(function()\n"
+                                       "  while true do local n = 0 for i = 1, 600000 do n = n + 1 end coroutine.yield() end\n"
+                                       "end)\n"
+                                       "d3hud.on('frame', function() co() end)");
+    for (int i = 0; i < 10; ++i) fake::Fire(D3H_EVENT_FRAME);
+    CHECK(steady != nullptr && steady->errorCount() == 0);
+    // finalizers run without hooks, so there are none; setmetatable is otherwise what it always was
+    CHECK(load("nofinalizer", "assert(not pcall(setmetatable, {}, { __gc = function() end }))\n"
+                              "local mt = { __index = { a = 1 } }\n"
+                              "do\n"
+                              "  local late = setmetatable({}, mt)\n"
+                              "  mt.__gc = function() while true do end end\n"  // added afterwards: Lua does not look at it
+                              "  assert(late.a == 1 and getmetatable(late) == mt)\n"
+                              "end\n"
+                              "for i = 1, 200000 do local garbage = { i } end\n"
+                              "local t = {}\n"
+                              "assert(setmetatable(t, { __metatable = 'locked' }) == t and getmetatable(t) == 'locked')\n"
+                              "assert(not pcall(setmetatable, t, nil) and not pcall(setmetatable, 1, {}) and not pcall(setmetatable, {}))\n"
+                              "local plain = setmetatable({}, { __len = function() return 7 end })\n"
+                              "assert(#plain == 7 and #setmetatable(plain, nil) == 0)") != nullptr);
+    fs::remove_all(root, ec);
+}
+
 static void TestLuaLibraries() {
     namespace fs = std::filesystem;
     const fs::path root = fs::temp_directory_path() / L"d3hud_libs_\u00e9";
@@ -1912,6 +2061,51 @@ assert(not pcall(d3hud.require, "selfref"), "a library that requires itself is a
 )lua");
     CHECK(pure != nullptr);
     if (pure == nullptr) fprintf(stderr, "libs: %s\n", err.c_str());
+
+    // paragon experience, from the level and what is missing for the next one
+    fake::g.Reset();
+    const auto counter = load("counter", "local gained = d3hud.require('paragon').counter()\n"
+                                         "d3hud.on('snapshot', function() d3hud.log(string.format('%.0f', gained(d3hud.player()))) end)");
+    CHECK(counter != nullptr);
+    double clock = 0.0;
+    const auto read = [&](int level, double missing) {  // one snapshot; level -1: no character
+        fake::g.frame.time_ms = clock += 100.0;
+        fake::g.player.valid = level >= 0;
+        fake::g.player.paragon_level = level;
+        fake::g.player.paragon_xp_to_next = missing;
+        fake::Fire(D3H_EVENT_SNAPSHOT);
+        return fake::g.logs.empty() ? -1.0 : atof(fake::g.logs.back().c_str());
+    };
+    const auto stay = [&](int level, double missing) {  // long enough to count
+        for (int i = 0; i < 12; ++i) (void)read(level, missing);
+        return read(level, missing);
+    };
+    const auto slip = [&](int level, double missing) {  // a reading that was wrong: the reader repeats it for a few snapshots
+        for (int i = 0; i < 4; ++i) (void)read(level, missing);
+    };
+    CHECK(stay(500, 1000) == 0 && stay(500, 900) == 100 && stay(500, 200) == 800);
+    CHECK(stay(501, 1010) == 1000);  // the rest of the old level
+    // a big reward over three levels: the rest of the first, two whole ones (at least 1010 each), 310 of the next
+    CHECK(stay(504, 700) == 1000 + 1010 + 2 * 1010 + 310);
+    CHECK(stay(504, 50) == 4340 + 650);
+    // a new level with the old experience or the other way round, half a number
+    slip(505, 50);
+    CHECK(stay(505, 1030) == 4990 + 50);
+    slip(505, 5);
+    CHECK(stay(505, 1020) == 5040 + 10);
+    slip(505, 1040);
+    CHECK(stay(506, 1040) == 5050 + 1020);
+    // numbers that are not there, for as long as you like
+    CHECK(stay(506, 0) == 6070 && stay(0, 1040) == 6070 && stay(0, 0) == 6070 && stay(-1, 0) == 6070);
+    CHECK(stay(506, 1000) == 6070 + 40);
+    // another character after the menu: its level is no gain, what it earns is
+    CHECK(stay(-1, 0) == 6110 && stay(1500, 90000) == 6110 && stay(1500, 89000) == 6110 + 1000);
+    CHECK(stay(-1, 0) == 7110 && stay(200, 500) == 7110 && stay(200, 100) == 7110 + 400);
+    CHECK(stay(201, 400) == 7510 + 100 + 100);  // what the high levels take says nothing here
+    for (int missing = 399; missing >= 300; --missing) (void)read(201, missing);  // a steady stream, level-up included
+    for (int missing = 600; missing > 500; --missing) (void)read(202, missing);
+    CHECK(stay(202, 500) == 7710 + 400 + 100);
+    CHECK(counter == nullptr || counter->errorCount() == 0);
 
     // tags: a translucent fill and a border in the colour, black / white text; what does not fit is left out
     fake::g.Reset();
@@ -1992,6 +2186,7 @@ static void TestRiftLogPlugin() {
     fake::g.player.valid = 1;
     fake::g.player.deaths = 5;
     fake::g.player.last_rift_level = 119;
+    fake::g.player.paragon_level = 800;
     fake::g.player.paragon_xp_to_next = 1000000000.0;
     d3h_effect pylon{};
     pylon.sno = 266258;
@@ -2025,6 +2220,63 @@ static void TestRiftLogPlugin() {
     for (int t = 205; t < 215; ++t) snap(t, false, 0.f);
     std::string after;
     CHECK(fake::g.settings.GetString("riftlog.history", after) && after == history);
+
+    // 10 million xp per second for 100 s with a level-up in the middle, and a reward of 300 million just after the bar has gone
+    const auto earn = [&](int t, double million) {
+        const bool next = million >= 500.0;
+        fake::g.player.paragon_level = next ? 801 : 800;
+        fake::g.player.paragon_xp_to_next = ((next ? 2500.0 : 500.0) - million) * 1e6;
+        snap(300 + t, t >= 0 && t <= 100, std::max(t, 0) / 200.f);
+    };
+    for (int t = -5; t < 0; ++t) earn(t, 0.0);
+    for (int t = 0; t <= 100; ++t) earn(t, 10.0 * t);
+    for (int t = 101; t <= 110; ++t) earn(t, 1300.0);
+    CHECK(fake::g.settings.GetString("riftlog.history", after));
+    CHECK(after.rfind("G,119,101,-1,0,1300000000,", 0) == 0);  // 101: the step into the rift counts too
+    CHECK(p->errorCount() == 0);
+}
+
+// The Player panel counts experience whether it is open or not.
+static void TestPlayerStatsPlugin() {
+    namespace fs = std::filesystem;
+    fake::g.Reset();
+    const d3h_host host = fake::MakeHost();
+    std::string err;
+    const auto p = LuaPlugin::Load(fs::path(D3HUD_SOURCE_DIR) / L"plugins" / L"playerstats", host, err);
+    CHECK(p != nullptr && fake::g.panels.size() == 1);
+    if (p == nullptr) {
+        fprintf(stderr, "playerstats: %s\n", err.c_str());
+        return;
+    }
+    const auto snap = [&](int seconds, int level, double millionMissing) {
+        fake::g.frame.time_ms = 5000.0 + seconds * 1000.0;
+        fake::g.player.valid = level > 0;
+        fake::g.player.paragon_level = level;
+        fake::g.player.paragon_xp_to_next = millionMissing * 1e6;
+        fake::Fire(D3H_EVENT_SNAPSHOT);
+    };
+    const auto shown = [&](const char* press = "") {
+        fake::g.lines.clear();
+        fake::g.press = press;
+        fake::DrawPanels();
+        fake::g.press.clear();
+        for (const std::string& l : fake::g.lines)
+            if (l.starts_with("gained in ")) return l;
+        return std::string();
+    };
+    snap(0, 0, 0);  // no character yet
+    CHECK(shown().empty());
+    // 10 million per second with a level-up in the middle; a reading counts when the next one has agreed with it
+    for (int t = 0; t < 50; ++t) snap(t, 700, 500 - 10 * t);
+    for (int t = 50; t <= 101; ++t) snap(t, 701, 2000 - 10 * (t - 50));
+    CHECK(shown() == "gained in 0:01:41: 1.00B  (35.6B per hour)");
+    (void)shown("count the experience from now");
+    snap(102, 701, 1480);
+    CHECK(shown().starts_with("gained in 0:00:00: 0 "));
+    snap(112, 701, 1380);
+    snap(113, 701, 1370);
+    CHECK(shown() == "gained in 0:00:11: 110M  (36.0B per hour)");
+    CHECK(p->errorCount() == 0);
 }
 
 static void TestGroundEffectsPlugin() {
@@ -2403,6 +2655,16 @@ static void TestEffectsPlugin() {
     for (const std::string& t : fake::g.tips) named |= t.find("Generic_PagesBuffInfiniteCasting\npower 266258") != std::string::npos;
     CHECK(named);
 
+    // the classes' own cheat death: the long cooldown after it has saved you, not the moment of safety itself
+    const std::vector<d3h_effect> others = fake::g.effects;
+    for (const uint32_t sno : {217819u, 324770u, 156484u, 208474u, 218501u, 309830u, 465952u}) {
+        fake::g.effects = {FxEntry(sno, D3H_EFFECT_BUFF, 60.f, 41.f, "x", "Class_Passive_X"), FxEntry(sno, D3H_EFFECT_BUFF, 2.f, 1.f, "x", "Class_Passive_X")};
+        text = panel();
+        CHECK(at(text, "Cooldowns") < at(text, "41.0s") && at(text, "41.0s") != std::string::npos && text.find("1 more hidden") != std::string::npos);
+        CHECK(text.find("41.0s   x") == std::string::npos);  // by the name people know
+    }
+    fake::g.effects = others;
+
     // a power of your own on the list of important ones
     CHECK(fake::g.settings.SetString("effects.extra", "1, 318383"));
     text = panel();
@@ -2751,6 +3013,31 @@ static void TestDamageMeter() {
     tick(50.3, {});
     CHECK(panel().find("this fight 880 in") != std::string::npos);  // the real 880 only: no kill of 100 left on top
     CHECK(!p->disabled());
+
+    // Two minutes against 24 elites at once, all hurt in every snapshot, with the longest prediction window: the work per
+    // snapshot does not grow with the fight. Adding up every hit of the window again ran into the instruction limit here.
+    tick(60.0, {});
+    CHECK(fake::g.settings.SetNumber("damagemeter.ttk_window", 120));
+    constexpr int kElites = 24, kPerSecond = 64, kHit = 64;
+    std::vector<d3h_actor> pack;
+    for (int e = 0; e < kElites; ++e) pack.push_back(rare(1000 + e, 100.f + e, 1000));
+    for (int i = 0; i <= 120 * kPerSecond; ++i) {
+        for (d3h_actor& a : pack) {
+            a.hp_max = 1e6f;
+            a.hp_current = 1e6f - static_cast<float>(kHit * i);
+            a.hp_fraction = a.hp_current / a.hp_max;
+        }
+        tick(70.0 + static_cast<double>(i) / kPerSecond, pack);
+    }
+    CHECK(p->errorCount() == 0);
+    if (p->errorCount() > 0) fprintf(stderr, "damagemeter: %s\n", p->lastError().c_str());
+    // 24 * 64 * 64 = 98304 per second, whatever the window; 24 * (1000000 - 491520) of life left at that rate: 124 s
+    text = panel();
+    CHECK(text.find("DPS 98.3K/s   peak 98.3K/s   this fight 11.8M in 1:59") != std::string::npos);
+    CHECK(text.find("12.2M of life left, about 2:04 to go") != std::string::npos);
+    CHECK(fake::g.settings.SetNumber("damagemeter.window", 10));  // a longer window has its damage at once
+    tick(70.0 + 120.0 + 1.0 / kPerSecond, pack);
+    CHECK(panel().find("DPS 98.2K/s") != std::string::npos);
 }
 
 // a monster that is a copy of another: the marker the reader looks for
@@ -2947,6 +3234,23 @@ static void TestHealthBars() {
     fake::Fire(D3H_EVENT_FRAME);
     fake::DrawBoxes();
     CHECK(fake::g.rects.size() == 4 * 3);
+
+    // "Bosses first": the bosses, and then everything else by its distance, whether it is a champion or a rare
+    CHECK(fake::g.settings.SetNumber("healthbars.over", 0) && fake::g.settings.SetNumber("healthbars.list_sort", 2) &&
+          fake::g.settings.SetNumber("healthbars.list_names", 1));
+    for (int round = 0; round < 60; ++round) {
+        fake::g.actors = {fake::Actor(D3H_ACTOR_BOSS, 900.f, 0.5f, "Boss")};
+        for (int i = 0; i < 5; ++i) {
+            const int x = 100 + (round * 37 + i * (round % 7 + 11)) % 101;
+            fake::g.actors.push_back(fake::Actor((round >> i) % 2 ? D3H_ACTOR_CHAMPION : D3H_ACTOR_RARE, static_cast<float>(x), 0.5f,
+                                                 std::format("At {}", x).c_str()));
+        }
+        fake::g.drawn.clear();
+        fake::Fire(D3H_EVENT_FRAME);
+        fake::DrawBoxes();
+        CHECK(fake::g.drawn.size() == 6 * 2 && fake::g.drawn[0] == "Boss");  // each name twice: shadow and text
+        CHECK(fake::g.drawn.size() < 2 || std::is_sorted(fake::g.drawn.begin() + 2, fake::g.drawn.end()));
+    }
     CHECK(!p->disabled() && p->errorCount() == 0);
 }
 
@@ -2971,6 +3275,30 @@ static void TestPaths() {
     CHECK(d.Load(dir / L"bases.ini") && d.actorBase == 0x1234 && d.acd.size() == 2 && d.ui.size() == 1);
     CHECK(!Utf8(dir).empty() && Utf8(dir).find("d3hud-t") != std::string::npos);
     CHECK(OpenFile(dir / L"missing" / L"x.bin", L"rb") == nullptr);
+    fs::remove_all(dir, ec);
+}
+
+// Profiles are files next to d3hud.ini. The user can rename them in Explorer, to anything a file can be called.
+static void TestProfiles() {
+    namespace fs = std::filesystem;
+    CHECK(ProfileName(L"C:/x/d3hud.farm.ini") == "farm" && ProfileName(L"d3hud.a.b.ini") == "a.b");
+    CHECK(ProfileName(L"C:/x/d3hud.ini").empty() && ProfileName(L"d3hud..ini").empty() && ProfileName(L"d3hud_drops.csv").empty());
+    CHECK(ProfileName(L"plugins.ini").empty() && ProfileName(L"d3hud.farm.ini.bak").empty());
+    CHECK(CleanProfileName("my farm_2-x/..\\\xC3\xBC") == "myfarm_2-x" && CleanProfileName("/ .").empty());
+    const fs::path dir = fs::temp_directory_path() / "d3hud_profiles_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    CHECK(ListProfiles(dir).empty());  // no such folder
+    fs::create_directories(dir);
+    // Cyrillic and Japanese at once: no ANSI code page has both, so one of them always was a name that threw
+    const std::vector<std::string> names = {"farm", "\xD0\xBF\xD1\x80\xD0\xBE\xD1\x84\xD0\xB8\xD0\xBB\xD1\x8C", "\xE6\x97\xA5\xE6\x9C\xAC"};
+    for (const std::string& name : names) {
+        CHECK(ProfileName(ProfilePath(dir, name)) == name);
+        const File f = OpenFile(ProfilePath(dir, name), L"wb");
+        CHECK(f != nullptr);
+    }
+    { const File f = OpenFile(dir / L"d3hud.ini", L"wb"); }
+    CHECK(ListProfiles(dir) == names);
     fs::remove_all(dir, ec);
 }
 
@@ -3047,6 +3375,75 @@ static void TestRiftProgress() {
     CHECK(std::fabs(RiftProgressFromRects(1505.f, 1827.f, 1666.0f) - 0.5f) < 1e-4f);
     CHECK(RiftProgressFromRects(1505.f, 1827.f, 1900.0f) == 1.0f);     // clamped
     CHECK(RiftProgressFromRects(1505.f, 1505.f, 1505.0f) < 0.0f);      // unlaid-out bar
+}
+
+// One rift is one rift, however many floors it has, and its pace survives a bar that is gone for a moment.
+static void TestRiftTracker() {
+    constexpr uint32_t kTown = 10, kFloor1 = 20, kFloor2 = 30;
+    struct Drive {
+        RiftTracker rift;
+        double now = 100.0;
+        float progress = 0.f;
+        // `seconds` at 10 updates per second; the progress goes up evenly by `gain`
+        void Go(double seconds, int bar, uint32_t place, float gain = 0.f) {
+            const int n = static_cast<int>(seconds * 10.0 + 0.5);
+            for (int i = 0; i < n; ++i) {
+                now += 0.1;
+                progress += gain / n;
+                rift.Update(now, bar, progress, place);
+            }
+        }
+    };
+    Drive d;
+    d.Go(60, 0, kTown);
+    CHECK(d.rift.Current() == 0 && d.rift.Eta() < 0.0 && !d.rift.Full());
+    d.Go(60, 2, kFloor1, 0.3f);
+    CHECK(d.rift.Current() == 1 && d.rift.Greater() && std::fabs(d.rift.Seconds() - 60.0) < 0.2);
+    CHECK(std::fabs(d.rift.Eta() - 140.0) < 2.0);  // 0.3 per minute, 0.7 to go
+    // the next floor loads: no bar, first an unknown place, then the new one
+    d.Go(4, 0, 0);
+    d.Go(4, 0, kFloor2);
+    CHECK(d.rift.Current() == 1);
+    d.Go(52, 2, kFloor2, 0.3f);
+    CHECK(d.rift.Current() == 1 && std::fabs(d.rift.Seconds() - 120.0) < 0.3);
+    CHECK(std::fabs(d.rift.Eta() - 80.0) < 2.0);  // loading counts, so the pace is the same
+    // a single snapshot without the bar, or with nonsense in it (a bar that has only just been laid out reads 0 or 100 %)
+    d.Go(0.1, 0, kFloor2);
+    const float real = d.progress;
+    for (const float nonsense : {0.f, 1.f}) {
+        d.progress = nonsense;
+        d.Go(1, 2, kFloor2);
+        d.progress = real;
+        d.Go(1, 2, kFloor2);
+    }
+    d.Go(1, 1, kFloor2);  // the other kind of bar
+    d.Go(1, 2, kFloor2);
+    CHECK(d.rift.Current() == 1 && std::fabs(d.rift.Progress() - real) < 0.001f && std::fabs(d.rift.Seconds() - 126.0) < 0.5);
+    // the town and back: the same rift, without the time in the town
+    d.Go(10, 0, kTown);
+    CHECK(d.rift.Current() == 1);  // might still be the next floor
+    d.Go(290, 0, kTown);
+    CHECK(d.rift.Current() == 0);
+    d.Go(20, 2, kFloor2, 0.1f);
+    CHECK(d.rift.Current() == 1 && std::fabs(d.rift.Seconds() - 146.0) < 0.5);
+    CHECK(std::fabs(d.now - d.rift.Start() - 446.0) < 1.0);  // the game's own clock went on, though
+    CHECK(d.rift.Eta() > 0.0 && d.rift.Eta() < 90.0);
+    // the guardian: full, so there is no time to give. Its bar goes when it is dead; the loot still belongs to the rift
+    d.Go(60, 2, kFloor2, 0.997f - d.progress);  // the game's bar does not always end at exactly 1
+    CHECK(d.rift.Full() && d.rift.Eta() < 0.0);
+    const double end = d.rift.Seconds();
+    d.Go(60, 0, kFloor2);
+    CHECK(d.rift.Current() == 1 && d.rift.Seconds() == end);
+    d.Go(30, 0, kTown);
+    CHECK(d.rift.Current() == 0);
+    // the next one starts at the bottom again
+    d.progress = 0.f;
+    d.Go(30, 2, kFloor1, 0.1f);
+    CHECK(d.rift.Current() == 2 && !d.rift.Full() && std::fabs(d.rift.Seconds() - 30.0) < 0.2);
+    // and one of the other kind is another one, even at the same progress
+    d.Go(30, 0, kTown);
+    d.Go(5, 1, kFloor2, 0.01f);
+    CHECK(d.rift.Current() == 3 && !d.rift.Greater() && d.rift.Seconds() < 5.2);
 }
 
 static void TestItemSearch() {
@@ -3295,6 +3692,43 @@ struct FakeAttribBlock {
     }
 };
 
+// A rescan looks for the groups that are missing. It must not cost the blocks that work: the life bars and buffs in them
+// would be gone until the next one.
+static void TestAttribRescan() {
+    const std::optional<Process> proc = Process::OpenByPid(GetCurrentProcessId());
+    CHECK(proc.has_value());
+    if (!proc) return;
+    constexpr uint32_t kPlayer = 0x50001, kMonster = 0x60002;
+    FakeAttribBlock player, monster;
+    player.Set(kPlayer, kAttrHitpointsMaxTotal, 111);
+    monster.Set(kMonster, kAttrHitpointsMaxTotal, 222);
+    AttribTable table;
+    const auto rescan = [&](uint32_t group) {
+        AttribBlockScan scan({group});
+        for (const FakeAttribBlock* b : {&player, &monster}) scan.Match(b->mem.data(), b->mem.size(), b->base(), b->mem.size());
+        CHECK(scan.Finish(&table) == 1);
+    };
+    const auto life = [&](uint32_t group) {
+        uint32_t v = 0;
+        return table.Get(*proc, group, kAttrHitpointsMaxTotal, &v) == AttribTable::Result::Found ? v : 0u;
+    };
+    rescan(kPlayer);
+    CHECK(life(kPlayer) == 111 && life(kMonster) == 0);
+    rescan(kMonster);
+    CHECK(life(kPlayer) == 111 && life(kMonster) == 222);
+    CHECK((table.GetBases() == std::vector<uint64_t>{monster.base(), player.base()}));  // the newest first
+    rescan(kMonster);
+    CHECK(table.GetBases().size() == 2);  // found again: not listed twice
+    std::vector<uint64_t> many(100, 0x1000);
+    table.SetBases(many);
+    rescan(kPlayer);
+    CHECK(table.GetBases().size() <= kMaxAttribBases && table.GetBases().front() == player.base());
+    for (size_t i = 0; i < many.size(); ++i) many[i] = 0x100000 + i * 0x1000;
+    table.SetBases(many);
+    rescan(kPlayer);
+    CHECK(table.GetBases().size() == kMaxAttribBases && life(kPlayer) == 111);
+}
+
 // An item in a block the game has freed (header still there, attributes gone) is unknown, not "common, neither ancient
 // nor primal": as such a primal went into the anvil in spite of "keep every primal".
 static void TestItemReader() {
@@ -3465,6 +3899,7 @@ int main() {
     TestSnoTable();
     TestItemNames();
     TestItemReader();
+    TestAttribRescan();
     TestInventoryPace();
     TestMonsterQuality();
     TestItemAttributes();
@@ -3475,11 +3910,14 @@ int main() {
     TestLearnedSceneCells();
     TestShrineLabels();
     TestSalvageRules();
+    TestKeepReasons();
     TestItemSearch();
     TestRiftProgress();
+    TestRiftTracker();
     TestSalvageAll();
     TestRiftTimer();
     TestPaths();
+    TestProfiles();
     TestSettingsTable();
     TestHostApi();
     TestMonsterAffixes();
@@ -3498,6 +3936,7 @@ int main() {
     TestRareNames();
     TestPluginSettings();
     TestLuaSandbox();
+    TestLuaBudget();
     TestLuaEffects();
     TestPluginSwitch();
     TestLuaBox();
@@ -3510,6 +3949,7 @@ int main() {
     TestEffectsPlugin();
     TestGroundEffectsPlugin();
     TestRiftLogPlugin();
+    TestPlayerStatsPlugin();
     TestGroundEffectList();
     TestMaterialsPlugin();
     TestCubePlugin();

@@ -47,8 +47,13 @@ int AttribBlockScan::Finish(AttribTable* table, bool verbose) {
     if (verbose)
         std::print("attribute groups: {} block base(s) from {} item group id(s)\n", bases.size(),
                    wanted_.size());
+    // The sweep only finds the blocks of the groups it was given, often just the few that were missing. The blocks known so
+    // far stay, behind the new ones: without them the life bars or buffs that live there are gone until the next sweep.
+    const int found = static_cast<int>(bases.size());
+    for (const uint64_t known : table->GetBases())
+        if (bases.size() < kMaxAttribBases && std::ranges::find(bases, known) == bases.end()) bases.push_back(known);
     table->SetBases(bases);
-    return static_cast<int>(bases.size());
+    return found;
 }
 
 int AttribTable::Discover(const Process& proc, const std::vector<uint32_t>& groupIds, bool verbose) {

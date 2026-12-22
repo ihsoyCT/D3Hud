@@ -39,10 +39,11 @@ private:
 
     GameInput& input_;
     Step step_ = Step::Idle;
-    uint64_t nextAt_ = 0, startedAt_ = 0, stepSince_ = 0, transmutedAt_ = 0;
+    uint64_t nextAt_ = 0, stepSince_ = 0, transmutedAt_ = 0;
     bool clickPending_ = false, clickRight_ = false;
     uint64_t clickAt_ = 0, postClickMs_ = 100;
     CursorWatch cursor_;
+    FocusWatch focus_;
     uint64_t itemId_ = 0;      // the rare in the cube right now
     int flipTries_ = 0;
     int attempts_ = 0;         // transmutes tried this run (the run limit counts these)

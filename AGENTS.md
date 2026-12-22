@@ -19,7 +19,8 @@ A Diablo III HUD for Windows x64, C++23, CMake + Visual Studio 2022.
 ```
 src/core      Snapshot.h (frozen ABI), SharedRing, ReplayIO, SceneGen, Salvage.h, ItemSearch.h, Settings.h, Wallet.h (gold, blood shards, materials), CubeCraft.h (Kanai's Cube automation: rules, candidates, page check), PlayerData.h + PlayerStats.h (the character's numbers, equipped skills, reader health), Effects.h (buffs/cooldowns,
               game clock estimate, power names), Boxes.h (placement of plugin boxes), PluginAssets.h (what a plugin may load),
-              InventoryPace.h (when the reader reads the items again);
+              InventoryPace.h (when the reader reads the items again), RiftTracker.h (one rift from its start to its end: time, progress,
+              guardian), Profiles.h (names and files of the saved setups);
               all pure and unit-tested. HostApi.h (the plain-C plugin API)
 src/plugins   LuaPlugin (sandboxed Lua + host API binding), PluginSettings (no UI, unit-tested)
 src/reader    Process, AobScanner, ActorList, AcdTable, AttribTable, ItemReader (one item from its attributes), UiControls, SceneTable, SnoTable, BasesCache, main.cpp
@@ -106,7 +107,8 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
    (`draw`): new plugins use them instead of their own helpers. A change to what a library function does needs an
    API version bump. Libraries have tests in `test_core.cpp` (`TestLuaLibraries`).
 13. **Plugin sandbox.** Lua gets only base (whitelisted), string, table, math, utf8, coroutine; text chunks only; a
-   memory cap and an instruction budget per call. Do not add io/os/debug/package, `load`, or any function that
+   memory cap and an instruction budget per call (a hook on every coroutine; Lua runs finalizers without hooks, so `setmetatable`
+   refuses `__gc`). Do not add io/os/debug/package, `load`, or any function that
    reaches game memory, injects input, or touches files or the network; plugins stay unable to play the game.
    The one file access is `d3hud.image`: the HOST reads a PNG from the plugin's own folder by a plain `name.png`
    (`IsPlainImageName`, size caps in `PluginAssets.h`); the plugin never sees a path. Keep it that narrow.
@@ -120,9 +122,12 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
 - The reader only reads memory. The only code that sends input is `SalvageRunner` and `CubeRunner` (the user
   allowed the cube automation on 2026-11-13), both through `Win32GameInput`, which nothing else may use, and each must keep
   its abort conditions (`test_overlay.cpp` checks them): `SalvageRunner` (Esc, mouse moved,
-  game lost focus, salvage tab closed, item did not vanish); `CubeRunner` (Esc, mouse moved, game lost focus, cube /
-  recipe dialog / inventory closed, recipe page not the one the user taught it, materials out, run limit, a page flip that
-  does not return, three refused items in a row). Do not add other input injection or any automation that plays the game.
+  game lost focus or did not get it, salvage tab closed, item did not vanish, a question of the game that stays open);
+  `CubeRunner` (Esc, mouse moved, game lost focus or did not get it, cube / recipe dialog / inventory closed, recipe page not
+  the one the user taught it, materials out, run limit, a page flip that does not return, three refused items in a row).
+  Do not add other input injection or any automation that plays the game.
+- Neither clicks before the game has the focus (`FocusWatch`), and `SalvageRunner` answers only a question that its own click can
+  have raised.
 - `CubeRunner` only does the Upgrade Rare recipe, on the page the user taught it (`CubeRules::upgradeSig`: the page number
   is text, so the page is told by 8 bytes of the control, see `analysis/ENGINE_MINING.md`). A further recipe (reforge a
   legendary, convert materials) needs its own learned page and its own candidate rules in `CubeCraft.h`, with tests; reforge
@@ -130,7 +135,7 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
 - Plugins cannot weaken the salvage rules: a plugin verdict may only make a decision more conservative, and
   "junk" is honoured only for items the built-in rules already allow (enforced in C++, not in the plugin).
 - Salvage rules are conservative: unknown items are never destroyed, and the game's "salvage all"
-  buttons are used only when every item of that quality is allowed (`CanSalvageAllOfQuality`).
+  buttons are used only when every item of that quality is allowed (`CanSalvageAllOfQuality`) and the run limit allows them all.
 - What the user puts out of reach (safe area, item types and names never to salvage) is out of reach for the anvil and for the
   cube: both ask `IsOffLimits` (Salvage.h), and so must anything else that would destroy items.
 

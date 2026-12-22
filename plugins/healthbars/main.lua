@@ -101,7 +101,7 @@ local SORTS = {
     function(a, b) return a.dist < b.dist end,
     function(a, b) return a.hp < b.hp end,
     function(a, b)
-        if a.kind ~= b.kind then return (a.kind == KIND.boss) and (b.kind ~= KIND.boss) end
+        if (a.kind == KIND.boss) ~= (b.kind == KIND.boss) then return a.kind == KIND.boss end
         return a.dist < b.dist
     end,
 }

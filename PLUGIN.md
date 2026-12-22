@@ -12,7 +12,7 @@ reasons behind the design see `PLUGIN_PLAN.md`; for the rules when changing the 
 - [Boxes](#boxes): what the user can move
 - [Panels, pages and widgets](#panels-pages-and-widgets)
 - [Settings](#settings)
-- [Shared libraries](#shared-libraries): `draw`, `fmt`, `store`
+- [Shared libraries](#shared-libraries): `draw`, `fmt`, `store`, `paragon`
 - [The C host API](#the-c-host-api) and the [version history](#api-versions)
 
 ## How a plugin is loaded
@@ -44,12 +44,13 @@ plugins/myplugin/
 
 A plugin is meant to read and to draw, never to play. It has `string`, `table`, `math`, `utf8`, `coroutine` and the basic
 functions (`pairs`, `ipairs`, `pcall`, `select`, `tostring`, `tonumber`, `type`, `error`, `assert`, `setmetatable`, ...) and
-**no** `io`, `os`, `debug`, `package`, `load`, `dofile`, `print`, `collectgarbage`, `string.dump`; text chunks only.
+**no** `io`, `os`, `debug`, `package`, `load`, `dofile`, `print`, `collectgarbage`, `string.dump`; text chunks only. A metatable
+with a `__gc` is refused.
 
 | Limit | Value |
 |---|---|
 | Lua memory per plugin | 32 MB |
-| Lua instructions per call from the host | 2 million (a longer call is stopped and counts as an error) |
+| Lua instructions per call from the host | 2 million, coroutines included. A longer call is stopped and counts as an error; a `pcall` in the plugin cannot keep it going. What one library function does by itself is not counted (a `string.find` with a pattern that has to try everything) |
 | Errors before the plugin is switched off | 5 |
 | Pictures | `name.png` in the plugin's own folder, 2 MB, 1024 x 1024 px, 64 per plugin |
 
@@ -127,7 +128,7 @@ and legendary, set and bonus items lying on the ground.
 | `rarity` | as for actors |
 | `location` | 0 backpack, 1 head, 2 torso, 3 off hand, 4 main hand, 5 hands, 6 waist, 7 feet, 8 shoulders, 9 legs, 10 bracers, 11/12 rings, 13 neck, 15 stash, 254 on the ground, 255 unknown |
 | `grid_x`, `grid_y`, `height` | cell of the backpack or stash (stash: `grid_y` counts tabs * 10 + row) and height in cells |
-| `verdict` | what the built-in salvage rules say: 0 unknown, 1 junk, 2 keep, 3 check |
+| `verdict` | what the built-in salvage rules say about an item in the backpack: 1 a salvage run would destroy it, 2 a rule keeps it (safe area, never-salvage lists, quality, primal, Armory, ...), 0 nothing (it is somewhere else, or not read yet). 3 is not used |
 | `augment_rank` | Caldesann's Despair gem rank (0 = none) |
 | `stack` | stack size of gems and crafting materials (API 8), 0 for everything else |
 | `flags` | as for actors |
@@ -326,7 +327,7 @@ Both draw with the same small set of widgets and are called only while they are 
 | `ui.slider_int(label, v, min, max)`, `ui.slider_float(label, v, min, max [, "%.2f"])` | `changed, value` (the format is one of `%.0f`, `%.1f`, `%.2f`, `%.3f`) |
 | `ui.combo(label, index, {items})` | `changed, index` (1-based) |
 | `ui.color_edit(label, rgb)` | `changed, rgb`; a label starting with `##` gives a compact swatch |
-| `ui.input_text(label, text)` | `changed, text` |
+| `ui.input_text(label, text)` | `changed, text` (up to 4096 characters) |
 | `ui.collapsing_header(label)` | true while open |
 | `ui.is_item_hovered()`, `ui.tooltip(text)` | for the last widget |
 
@@ -348,7 +349,7 @@ d3hud.set("scale", 2)
 | `"bool"` | boolean | |
 | `"int"`, `"float"` | number | clamped to `min`..`max`; a slider when `max > min` |
 | `"color"` | integer `0xRRGGBB` | a colour picker |
-| `"string"` | string | a text field (up to 4096 characters are read back) |
+| `"string"` | string | a text field (up to 4096 characters) |
 | `"choice"` | integer, **1-based** | `choices = { "A", "B" }`, a drop-down |
 
 - `d3hud.get(key)` and `d3hud.set(key, value)` raise an error for a key the plugin has not declared.
@@ -389,6 +390,10 @@ unique}])` for a list the user typed into a setting (`"a, b ,,c"` gives `{"a", "
 **`store`**: `store.pack_list(list [, sep])`, `store.unpack_list(text [, sep])`, `store.pack_map(map [, {sep, format}])`,
 `store.unpack_map(text [, {sep, number}])`. For packing a small table into the text of a hidden string setting; names must not
 contain the separator or `=`.
+
+**`paragon`**: `local gained = paragon.counter()`, then `local total = gained(d3hud.player())` in every `snapshot` event: the paragon
+experience gained since the first call, over level-ups too (the game only tells the level and what is missing for the next one).
+It runs up to a second late, because a reading only counts when the next ones agree with it.
 
 ## The C host API
 

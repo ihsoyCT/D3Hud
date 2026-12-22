@@ -16,6 +16,7 @@
 #include "Boxes.h"
 #include "ItemSearch.h"
 #include "Paths.h"
+#include "Profiles.h"
 #include "imgui_internal.h"
 
 #include "Win32.h"
@@ -67,16 +68,6 @@ ImU32 DropColor(const LabelStyle& L, ItemRarity rarity, bool bonus) {
 
 }  // namespace
 
-const char* VerdictName(SalvageVerdict v) {
-    switch (v) {
-        case SalvageVerdict::Unknown: return "-";
-        case SalvageVerdict::Junk:    return "JUNK";
-        case SalvageVerdict::Keep:    return "KEEP";
-        case SalvageVerdict::Check:   return "CHECK";
-    }
-    return "?";
-}
-
 // Hotkey actions, in MinimapLayout::HotkeyAction order (ini key / label).
 static const char* const kHotkeyIds[MinimapLayout::kHotkeyCount] = {
     "clickThrough", "panels", "quit", "panelInfo", "panelDrops", "panelItems", "panelActors", "panelSettings"};
@@ -126,6 +117,7 @@ void MinimapLayout::ResetMarkers() {
 }
 
 static const char* const kPanelNames[MinimapLayout::kPanelCount] = {"Info", "Drops", "Items", "Actors", "Settings"};
+static const ImVec2 kSmallestPanel(420.f, 280.f);  // the resizable ones cannot be made smaller
 
 // Every persisted setting, in the order d3hud.ini lists them. The table holds references into
 // this struct, so it is rebuilt for each Load/Save. A new setting is one line here (plus its
@@ -221,6 +213,7 @@ void MinimapLayout::Describe(SettingsTable& t) {
     t.Add("drops.maxEntries", drops.maxEntries, 0, std::numeric_limits<int>::max());
     t.Add("drops.showRunTimer", drops.showRunTimer);
     t.Add("drops.minRunSeconds", drops.minRunSeconds, 0, 3600);
+    t.Add("drops.runsElsewhere", drops.runsElsewhere);
     t.Add("drops.showRift", drops.showRift);
     t.Add("items.badges", items.badges);
     t.Add("items.badgeScale", items.badgeScale, 0.5f, 3.0f);
@@ -285,10 +278,25 @@ void MinimapLayout::DescribePluginBox(SettingsTable& t, const std::string& id) {
     t.Add(p + "padding", st.padding, 0.f, 40.f);
 }
 
+// The panel or box id in "pluginpanel.<id>.<field>"; empty if the key is another one.
+static std::string PluginStateId(const std::string& key, std::string_view prefix) {
+    const size_t dot = key.rfind('.');
+    return key.starts_with(prefix) && dot > prefix.size() ? key.substr(prefix.size(), dot - prefix.size()) : std::string();
+}
+
 bool MinimapLayout::Load(const std::filesystem::path& path) {
+    std::string text;
+    if (!SettingsTable::ReadFile(path, text)) return false;
+    // Every plugin panel and box the file knows gets its entry, whether the plugin is there or not: what has no entry is
+    // not read, and is gone from the file with the next save.
+    for (const std::string& key : SettingsTable::KeysOf(text)) {
+        if (const std::string id = PluginStateId(key, "pluginpanel."); !id.empty()) (void)pluginPanels[id];
+        if (const std::string id = PluginStateId(key, "pluginbox."); !id.empty()) (void)pluginBoxes[id];
+    }
     SettingsTable t;
     Describe(t);
-    return t.Load(path);
+    (void)t.LoadText(text);
+    return true;
 }
 
 bool MinimapLayout::Save(const std::filesystem::path& path) const {
@@ -840,11 +848,11 @@ void HudRenderer::DrawSalvagePanel(const WorldSnapshot& snap, const HudOptions& 
             else if (it.ancient) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Ancient");
             else                 ImGui::TextDisabled("-");
             ImGui::TableNextColumn();
-            switch (it.verdict) {
-                case SalvageVerdict::Junk:  ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "JUNK");  break;
-                case SalvageVerdict::Keep:  ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "KEEP");  break;
-                case SalvageVerdict::Check: ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "CHECK"); break;
-                default: ImGui::TextDisabled("-");
+            const KeepReason why = WhyKept(it, layout_.safeArea, layout_.salvageRules, snap.items, snap.itemCount);
+            switch (VerdictOf(why)) {
+                case SalvageVerdict::Junk: ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", KeepReasonText(why)); break;
+                case SalvageVerdict::Keep: ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "%s", KeepReasonText(why)); break;
+                default: ImGui::TextDisabled("%s", KeepReasonText(why));
             }
             ImGui::PopID();
         }
@@ -927,7 +935,7 @@ bool HudRenderer::PanelOpenView(const PanelView& v, const HudOptions& opt, const
                                 ? ImVec2((*v.w) * display.x, (*v.h) * display.y)
                                 : defaultSize;
         ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSizeConstraints(ImVec2(420.f, 280.f), ImVec2(display.x, display.y));
+        ImGui::SetNextWindowSizeConstraints(kSmallestPanel, ImVec2(display.x, display.y));
     } else {
         flags |= ImGuiWindowFlags_AlwaysAutoResize;
     }
@@ -1203,14 +1211,17 @@ void HudRenderer::DrawGroundLabels(const WorldSnapshot& snap, const HudOptions& 
 void HudRenderer::UpdateDrops(const WorldSnapshot& snap) {
     for (uint16_t i = 0; i < snap.itemCount; ++i) {
         const ItemSnapshot& it = snap.items[i];
-        if (it.location != kItemLocationGround || dropIndex_.count(it.id)) continue;
+        if (it.location != kItemLocationGround) continue;
+        // counted once, whatever happens to the log; the same id on another item is one the game has given out again
+        const auto [seen, isNew] = dropsSeen_.try_emplace(it.id, it.snoId);
+        if (!isNew && seen->second == it.snoId) continue;
+        seen->second = it.snoId;
         DropEntry e;
         e.item = it;
         const std::time_t now = std::time(nullptr);
         std::tm local{};
         localtime_s(&local, &now);
         std::strftime(e.time, sizeof(e.time), "%H:%M:%S", &local);
-        dropIndex_[it.id] = drops_.size();
         drops_.push_back(e);
         if (it.bonus) ++sessBonus_; else ++sessDrops_;
         sessAncient_ += it.ancient ? 1 : 0;
@@ -1231,11 +1242,8 @@ void HudRenderer::UpdateDrops(const WorldSnapshot& snap) {
         }
     }
     const size_t cap = static_cast<size_t>(std::max(0, layout_.drops.maxEntries));
-    if (cap > 0 && drops_.size() > cap) {
+    if (cap > 0 && drops_.size() > cap)
         drops_.erase(drops_.begin(), drops_.begin() + static_cast<std::ptrdiff_t>(drops_.size() - cap));
-        dropIndex_.clear();
-        for (size_t k = 0; k < drops_.size(); ++k) dropIndex_[drops_[k].item.id] = k;
-    }
 }
 
 static void FormatDuration(double seconds, char* out, size_t n) {
@@ -1244,24 +1252,35 @@ static void FormatDuration(double seconds, char* out, size_t n) {
     else snprintf(out, n, "%02d:%02d", s / 60, s % 60);
 }
 
-// A run is one visit to a world (rift level, bounty zone, town...): it ends when the
-// world id changes. Visits shorter than minRunSeconds are not listed.
+// A run is a rift with all its floors, or a stay in another place (a bounty zone, the town, ...): that one ends when the
+// place changes. Which of them the list shows is the user's choice (Settings > Drops).
 void HudRenderer::UpdateRuns(const WorldSnapshot& snap) {
     const double now = ImGui::GetTime();
     if (sessionStartT_ < 0.0) sessionStartT_ = now;
-    if (snap.worldSnoId == 0) return;
-    if (haveRun_ && snap.worldSnoId == run_.world) return;
-    if (haveRun_) {
-        run_.seconds = now - runStartT_;
-        if (run_.seconds >= layout_.drops.minRunSeconds) {
-            runs_.push_back(run_);
-            if (runs_.size() > 100) runs_.erase(runs_.begin());
-        }
+    rift_.Update(now, snap.ui.riftOpen, snap.ui.riftProgress, snap.worldSnoId);
+    const int rift = rift_.Current();
+    const uint32_t place = rift != 0 ? 0 : snap.worldSnoId;
+    if (rift == 0 && place == 0) return;  // loading
+    if (haveRun_ && rift == run_.rift && place == run_.place) {
+        run_.seconds = rift != 0 ? rift_.Seconds() : now - runStartT_;
+        return;
     }
-    run_ = RunEntry();
-    run_.world = snap.worldSnoId;
-    runStartT_ = now;
+    if (haveRun_) {
+        runs_.push_back(run_);
+        if (runs_.size() > 300) runs_.erase(runs_.begin());
+    }
     haveRun_ = true;
+    if (rift != 0)
+        if (const auto before = std::ranges::find(runs_, rift, &RunEntry::rift); before != runs_.end()) {
+            run_ = *before;  // back from the town: the same rift goes on
+            runs_.erase(before);
+            return;
+        }
+    run_ = RunEntry();
+    run_.rift = rift;
+    run_.greater = rift != 0 && rift_.Greater();
+    run_.place = place;
+    runStartT_ = now;
     const std::time_t t = std::time(nullptr);
     std::tm local{};
     localtime_s(&local, &t);
@@ -1279,64 +1298,43 @@ void HudRenderer::ResetSession() {
 }
 
 void HudRenderer::DrawRunTimer(const WorldSnapshot& snap) {
-    const double now = ImGui::GetTime();
-    // rift progress samples (about 1 per second, last 5 minutes) for the ETA: a long window so the pace is an average
-    // over many packs and pauses, not over the last few seconds (the ETA jumped wildly with 60 s)
-    constexpr double kEtaWindowSeconds = 300.0;
-    if (snap.ui.riftOpen) {
-        if (riftSamples_.empty() || now - riftSamples_.back().first >= 1.0) riftSamples_.push_back({now, snap.ui.riftProgress});
-        while (riftSamples_.size() > 1 && now - riftSamples_.front().first > kEtaWindowSeconds) riftSamples_.erase(riftSamples_.begin());
-    } else {
-        riftSamples_.clear();
-    }
-    // greater rift: the 15 minute limit, counted from when the bar first showed
     constexpr double kGreaterRiftSeconds = 900.0;
-    if (snap.ui.riftOpen == 2) {
-        if (grStartT_ < 0.0) grStartT_ = now;
-    } else {
-        grStartT_ = -1.0;
-    }
-
     char lines[3][96];
     ImU32 cols[3];
     int n = 0;
     const ImU32 normal = IM_COL32(230, 230, 240, 255);
     if (layout_.drops.showRunTimer && haveRun_) {
         char t[24];
-        FormatDuration(now - runStartT_, t, sizeof(t));
+        FormatDuration(run_.seconds, t, sizeof(t));
         snprintf(lines[n], sizeof(lines[0]), "Run %s", t);
         cols[n++] = normal;
     }
     double left = 0.0;
-    const bool gr = layout_.drops.showRift && snap.ui.riftOpen == 2 && grStartT_ >= 0.0;
+    const bool bar = layout_.drops.showRift && snap.ui.riftOpen != 0 && rift_.Current() != 0;
+    const bool gr = bar && rift_.Greater();
     if (gr) {
         // the game's own timer bar when readable, else our clock since the bar appeared
         const bool fromGame = snap.ui.riftTimerFraction >= 0.0f;
         left = fromGame ? kGreaterRiftSeconds * (1.0 - snap.ui.riftTimerFraction)
-                        : kGreaterRiftSeconds - (now - grStartT_);
+                        : kGreaterRiftSeconds - (ImGui::GetTime() - rift_.Start());
         char t[24];
         FormatDuration(std::max(0.0, left), t, sizeof(t));
         snprintf(lines[n], sizeof(lines[0]), "GR timer %s left%s", t, fromGame ? "" : " (est.)");
         cols[n++] = left < 60.0 ? IM_COL32(255, 90, 90, 255) : left < 180.0 ? IM_COL32(255, 200, 70, 255) : normal;
     }
-    if (layout_.drops.showRift && snap.ui.riftOpen) {
+    if (bar && rift_.Full()) {
+        snprintf(lines[n], sizeof(lines[0]), "Rift 100%%   guardian");
+        cols[n++] = normal;
+    } else if (bar) {
         char eta[24] = "--", spare[32] = "";
-        double etaSec = -1.0;
-        if (riftSamples_.size() >= 2) {
-            const auto& a = riftSamples_.front();
-            const auto& b = riftSamples_.back();
-            const double dt = b.first - a.first, dp = b.second - a.second;
-            if (dt >= 20.0 && dp > 0.005) {
-                etaSec = (1.0 - b.second) / (dp / dt);
-                FormatDuration(etaSec, eta, sizeof(eta));
-            }
-        }
+        const double etaSec = rift_.Eta();
+        if (etaSec >= 0.0) FormatDuration(etaSec, eta, sizeof(eta));
         if (gr && etaSec >= 0.0) {  // at this pace: progress is full in `eta`, compared with the time left (boss fight not counted)
             char t[24];
             FormatDuration(std::fabs(left - etaSec), t, sizeof(t));
             snprintf(spare, sizeof(spare), "  %s%s", left >= etaSec ? "+" : "-", t);
         }
-        snprintf(lines[n], sizeof(lines[0]), "Rift %.0f%%   ETA %s%s", snap.ui.riftProgress * 100.0f, eta, spare);
+        snprintf(lines[n], sizeof(lines[0]), "Rift %.0f%%   ETA %s%s", rift_.Progress() * 100.0f, eta, spare);
         cols[n++] = (gr && etaSec >= 0.0 && left < etaSec) ? IM_COL32(255, 120, 90, 255) : normal;
     }
     if (n == 0) return;
@@ -1372,7 +1370,7 @@ void HudRenderer::DrawDropsPanel(const WorldSnapshot& snap, const HudOptions& op
         const double now = ImGui::GetTime(), secs = now - sessionStartT_;
         char ses[24], run[24];
         FormatDuration(secs, ses, sizeof(ses));
-        FormatDuration(haveRun_ ? now - runStartT_ : 0.0, run, sizeof(run));
+        FormatDuration(run_.seconds, run, sizeof(run));
         const double perHour = secs >= 60.0 ? sessDrops_ * 3600.0 / secs : 0.0;
         ImGui::Text("Session %s   current run %s", ses, run);
         ImGui::Text("%d legendary/set", sessDrops_);
@@ -1388,10 +1386,7 @@ void HudRenderer::DrawDropsPanel(const WorldSnapshot& snap, const HudOptions& op
         }
         ImGui::SameLine();
         ImGui::Text("| %d primal | %d bonus", sessPrimal_, sessBonus_);
-        if (ImGui::SmallButton("Clear log")) {
-            drops_.clear();
-            dropIndex_.clear();
-        }
+        if (ImGui::SmallButton("Clear log")) drops_.clear();
         ImGui::SameLine();
         if (ImGui::SmallButton("Reset session stats")) ResetSession();
     }
@@ -1432,7 +1427,7 @@ void HudRenderer::DrawDropsPanel(const WorldSnapshot& snap, const HudOptions& op
         }
         ImGui::EndTable();
     }
-    if (ImGui::CollapsingHeader("Runs (world visits)")) {
+    if (ImGui::CollapsingHeader("Runs")) {
         if (ImGui::BeginTable("runs", 6,
                               ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY,
                               ImVec2(560.0f, 130.0f))) {
@@ -1442,11 +1437,13 @@ void HudRenderer::DrawDropsPanel(const WorldSnapshot& snap, const HudOptions& op
             ImGui::TableSetupColumn("Drops", ImGuiTableColumnFlags_WidthFixed, 55.0f);
             ImGui::TableSetupColumn("Ancient", ImGuiTableColumnFlags_WidthFixed, 60.0f);
             ImGui::TableSetupColumn("Primal", ImGuiTableColumnFlags_WidthFixed, 55.0f);
-            ImGui::TableSetupColumn("World", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Where", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableHeadersRow();
-            auto row = [&](const RunEntry& r, double seconds, bool live) {
+            auto row = [&](const RunEntry& r, bool live) {
+                if (r.rift == 0 && !layout_.drops.runsElsewhere) return;
+                if (r.seconds < layout_.drops.minRunSeconds && !live) return;
                 char t[24];
-                FormatDuration(seconds, t, sizeof(t));
+                FormatDuration(r.seconds, t, sizeof(t));
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 if (live) ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.5f, 1.0f), "%s", r.start);
@@ -1460,10 +1457,11 @@ void HudRenderer::DrawDropsPanel(const WorldSnapshot& snap, const HudOptions& op
                 ImGui::TableNextColumn();
                 ImGui::Text("%d", r.primal);
                 ImGui::TableNextColumn();
-                ImGui::TextDisabled("%08X%s", r.world, live ? "  (now)" : "");
+                if (r.rift != 0) ImGui::Text("%s%s", r.greater ? "Greater Rift" : "Rift", live ? "  (now)" : "");
+                else ImGui::TextDisabled("place %u%s", r.place, live ? "  (now)" : "");  // the number the Time tracker page shows
             };
-            if (haveRun_) row(run_, ImGui::GetTime() - runStartT_, true);
-            for (size_t k = runs_.size(); k-- > 0;) row(runs_[k], runs_[k].seconds, false);
+            if (haveRun_) row(run_, true);
+            for (size_t k = runs_.size(); k-- > 0;) row(runs_[k], false);
             ImGui::EndTable();
         }
     }
@@ -1791,7 +1789,8 @@ void HudRenderer::DrawSalvageSettings() {
 
     ImGui::SeparatorText("Speed");
     ch |= ImGui::Checkbox("use the game's \"salvage all blue / yellow\" buttons when safe", &R.useGameSalvageAll);
-    ImGui::TextDisabled("Pressed only if every blue/yellow item in the backpack may be salvaged\n(none in the safe area, no protected type); otherwise they are clicked one by one.");
+    ImGui::TextDisabled("Pressed only if every blue/yellow item in the backpack may be salvaged (none in the safe area, no\n"
+                        "protected type, all of them within the run limit); otherwise they are clicked one by one.");
     ch |= ImGui::Checkbox("fast mode: click ordinary items without waiting for each to vanish", &R.burst);
     ImGui::TextDisabled("Legendary and set items are always done one at a time (they ask for confirmation).");
     ImGui::SeparatorText("Run safety");
@@ -1822,6 +1821,7 @@ void HudRenderer::DrawSalvageSettings() {
 // Settings > Hotkeys: click an action, then press the new key. Polled with
 // GetAsyncKeyState because a registered hotkey never reaches the window as a key event.
 void HudRenderer::DrawHotkeySettings() {
+    hotkeyPageDrawn_ = true;
     ImGui::TextDisabled("Click a key, then press the new one. Esc cancels; Backspace unbinds a panel toggle.");
     if (ImGui::BeginTable("hotkeys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
         for (int h = 0; h < MinimapLayout::kHotkeyCount; ++h) {
@@ -1894,30 +1894,19 @@ void HudRenderer::DrawHotkeySettings() {
 // Settings > Profiles: whole setups (layout, markers, labels, hotkeys, safe area) as
 // d3hud.<name>.ini files next to d3hud.ini.
 void HudRenderer::DrawProfileSettings() {
-    namespace fs = std::filesystem;
-    const fs::path dir = layoutPath_.parent_path();
-    auto pathOf = [&](const std::string& name) { return dir / ("d3hud." + name + ".ini"); };  // names are plain ASCII (see below)
+    const std::filesystem::path dir = layoutPath_.parent_path();
     if (profilesDirty_) {
         profilesDirty_ = false;
-        profiles_.clear();
-        std::error_code ec;
-        for (const auto& e : fs::directory_iterator(dir, ec)) {
-            const std::string fn = e.path().filename().string();  // d3hud.<name>.ini
-            if (fn.size() > 10 && fn.rfind("d3hud.", 0) == 0 && fn.compare(fn.size() - 4, 4, ".ini") == 0)
-                profiles_.push_back(fn.substr(6, fn.size() - 10));
-        }
-        std::sort(profiles_.begin(), profiles_.end());
+        profiles_ = ListProfiles(dir);
     }
     ImGui::TextDisabled("A profile stores everything in d3hud.ini: panel layout, markers, labels, hotkeys, safe area.");
     ImGui::SetNextItemWidth(200.0f * layout_.uiScale);
     ImGui::InputText("##profile_name", profileName_, sizeof(profileName_));
     ImGui::SameLine();
     if (ImGui::Button("Save current as profile")) {
-        std::string name;
-        for (const char* c = profileName_; *c != '\0'; ++c)
-            if (isalnum(static_cast<unsigned char>(*c)) || *c == '-' || *c == '_') name += *c;
+        const std::string name = CleanProfileName(profileName_);
         if (!name.empty()) {
-            layoutStatus_ = layout_.Save(pathOf(name)) ? "profile saved" : "profile save failed";
+            layoutStatus_ = layout_.Save(ProfilePath(dir, name)) ? "profile saved" : "profile save failed";
             profilesDirty_ = true;
         }
     }
@@ -1930,8 +1919,11 @@ void HudRenderer::DrawProfileSettings() {
         ImGui::SameLine(220.0f * layout_.uiScale);
         if (ImGui::SmallButton("Load")) {
             MinimapLayout fresh;
-            if (fresh.Load(pathOf(name))) {
-                layout_ = fresh;
+            // what the profile says nothing about (a plugin that is newer than it) stays where it is
+            fresh.pluginPanels = layout_.pluginPanels;
+            fresh.pluginBoxes = layout_.pluginBoxes;
+            if (fresh.Load(ProfilePath(dir, name))) {
+                layout_ = std::move(fresh);
                 hotkeysDirty_ = true;
                 layoutStatus_ = layout_.Save(layoutPath_) ? "profile loaded" : "profile loaded (save failed)";
             }
@@ -1942,7 +1934,7 @@ void HudRenderer::DrawProfileSettings() {
     }
     if (!toDelete.empty()) {
         std::error_code ec;
-        fs::remove(pathOf(toDelete), ec);
+        std::filesystem::remove(ProfilePath(dir, toDelete), ec);
         profilesDirty_ = true;
     }
     ImGui::TextDisabled("%s", layoutStatus_);
@@ -2218,6 +2210,7 @@ void HudRenderer::DrawDropSettings() {
     ch |= ImGui::Checkbox("rift progress and ETA at the top of the screen", &D.showRift);
     ImGui::SliderInt("list runs longer than (seconds)", &D.minRunSeconds, 0, 300);
     ch |= ImGui::IsItemDeactivatedAfterEdit();
+    ch |= ImGui::Checkbox("list stays outside of rifts too (bounties, town)", &D.runsElsewhere);
     if (ImGui::Button("Reset session stats")) ResetSession();
     ImGui::SameLine();
     if (ImGui::Button("Export session to CSV")) {
@@ -2225,10 +2218,7 @@ void HudRenderer::DrawDropSettings() {
         layoutStatus_ = ExportDropsCsv(path) ? "exported d3hud_drops.csv next to d3hud.ini" : "export failed";
     }
     ImGui::SameLine();
-    if (ImGui::Button("Clear log")) {
-        drops_.clear();
-        dropIndex_.clear();
-    }
+    if (ImGui::Button("Clear log")) drops_.clear();
     ImGui::TextDisabled("%zu entries   %s", drops_.size(), layoutStatus_);
     if (ch) SaveLayout();
 }
@@ -2354,7 +2344,6 @@ void HudRenderer::DrawSettings(const WorldSnapshot&, const HudOptions& opt) {
     ImGui::BeginChild("##settings_detail", ImVec2(0.0f, 0.0f), true);  // fills the window
     settingsTab_ = std::clamp(settingsTab_, 0, static_cast<int>(settingsPages_.size()) - 1);
     const SettingsPage& page = settingsPages_[settingsTab_];
-    if (page.id != "hotkeys") captureHotkey_ = -1;
     ImGui::TextUnformatted(page.title.c_str());
     ImGui::Separator();
     if (page.draw) page.draw();
@@ -2492,10 +2481,7 @@ void HudRenderer::AddPluginPanel(std::string id, std::string title, std::functio
     p.title = std::move(title);
     p.draw = std::move(draw);
     p.defaultSize = defaultSize;
-    (void)St(p);  // creates the entry the table below binds to
-    SettingsTable t;  // what an earlier session saved: the layout file was read before the plugin registered
-    layout_.DescribePluginPanel(t, p.id);
-    (void)t.Load(layoutPath_);  // no file yet is fine
+    (void)St(p);  // what an earlier session saved, or a new entry
     hotkeysDirty_ = true;  // a new panel may come with a key from an earlier session
 }
 
@@ -2506,10 +2492,7 @@ void HudRenderer::AddPluginBox(std::string id, std::string title, BoxDraw draw, 
     b.draw = std::move(draw);
     b.defaultPos = defaultPos;
     b.look = look;
-    (void)layout_.pluginBoxes[b.id];  // creates the entry the table below binds to
-    SettingsTable t;  // where the user put it in an earlier session: the layout file was read before the plugin registered
-    layout_.DescribePluginBox(t, b.id);
-    (void)t.Load(layoutPath_);  // no file yet is fine
+    (void)layout_.pluginBoxes[b.id];  // where the user put it in an earlier session, or a new entry
 }
 
 void HudRenderer::SetPluginBoxOff(const std::string& id, bool off) {
@@ -2709,6 +2692,10 @@ void HudRenderer::MergeLearnedCells() {
 }
 
 void HudRenderer::Draw(const WorldSnapshot& snap, HudOptions& opt, double fps, const char* sourceName) {
+    // "press a key..." ends when its page is gone from the screen, whatever took it away: the global hotkeys are off for as
+    // long as it waits.
+    if (!hotkeyPageDrawn_) captureHotkey_ = -1;
+    hotkeyPageDrawn_ = false;
     MergeLearnedCells();
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontScaleMain = layout_.uiScale;
@@ -2727,6 +2714,10 @@ void HudRenderer::Draw(const WorldSnapshot& snap, HudOptions& opt, double fps, c
         }
     UpdateRuns(snap);
     UpdateDrops(snap);           // the log keeps recording while the panels are hidden
+    // The game is minimised (its picture is 0 x 0 then) or squeezed to nothing: there is no room to draw in, and a panel
+    // must not take the size it would be forced into for the one the user wants.
+    const ImVec2 view = ImGui::GetIO().DisplaySize;
+    if (view.x < kSmallestPanel.x || view.y < kSmallestPanel.y) return;
     DrawRunTimer(snap);
     if (!opt.showPanels)
         for (ImVec2& s : panelSize_) s = ImVec2(0.f, 0.f);  // F9 off: nothing to hover

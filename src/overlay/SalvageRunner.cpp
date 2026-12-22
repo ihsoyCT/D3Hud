@@ -7,7 +7,7 @@ namespace d3hud {
 
 static constexpr uint64_t kItemTimeoutMs = 3000;  // a clicked item must vanish within this
 static constexpr uint64_t kBatchTimeoutMs = 6000;  // "salvage all" must finish within this
-static constexpr uint64_t kFocusGraceMs = 1500;   // after Start: the game regains focus
+static constexpr uint64_t kQuestionTimeoutMs = 3000;  // a confirmation must close within this
 static constexpr uint64_t kBurstHoverMs = 30, kBurstPostMs = 40;    // ordinary items, burst mode
 static constexpr uint64_t kCarefulHoverMs = 60, kCarefulPostMs = 150;  // legendaries / burst off
 static constexpr uint64_t kConfirmHoverMs = 30, kConfirmPostMs = 70, kConfirmRetryMs = 150;  // the prompt's OK
@@ -22,10 +22,11 @@ void SalvageRunner::Start() {
     }
     input_.FocusGame();  // the click that started us came from the overlay's ImGui
     step_ = Step::Batch;
-    startedAt_ = input_.NowMs();
-    nextAt_ = startedAt_ + 150;
+    nextAt_ = input_.NowMs() + 150;
+    questionSince_ = 0;
     clickPending_ = false;
     cursor_.Reset();
+    focus_.Start(input_.NowMs());
     flights_.clear();
     batchIdx_ = 0;
     done_ = 0;
@@ -63,8 +64,11 @@ void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const 
     // --- abort conditions (checked every frame) ---
     if (input_.EscPressed()) return Stop("Esc");
     if (cursor_.MovedByUser(input_)) return Stop("mouse moved");
-    if (now - startedAt_ > kFocusGraceMs && !input_.GameHasFocus()) return Stop("game lost focus");
+    const Focus focus = focus_.Check(input_);
+    if (focus == Focus::Lost) return Stop("game lost focus");
+    if (focus == Focus::Refused) return Stop("the game did not get the focus");
     if (!snap.ui.salvageOpen || !snap.ui.inventoryOpen) return Stop("salvage tab / inventory closed");
+    if (focus == Focus::Waiting) return;
 
     float w = 0.f, h = 0.f;
     input_.ViewSize(&w, &h);
@@ -78,15 +82,20 @@ void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const 
     }
     if (now < nextAt_) return;
 
-    // the legendary "are you sure?" prompt can appear after any item click
+    // The legendary "are you sure?" prompt can appear after any item click. Only a question that a click of ours can have
+    // raised is answered: one that was open before asks about something the user did.
     if (snap.ui.confirmOpen) {
-        if (now - confirmAt_ > kConfirmRetryMs) {
+        if (questionSince_ == 0) questionSince_ = now;
+        if (now - questionSince_ > kQuestionTimeoutMs) return Stop("a question of the game stays open");
+        const bool ours = !flights_.empty() || step_ == Step::WaitBatch;
+        if (ours && now - confirmAt_ > kConfirmRetryMs) {
             QueueClick(snap.ui.confirmOk, w, h, kConfirmHoverMs, kConfirmPostMs);
             confirmAt_ = now;
             promptHandled_ = true;
         }
         return;
     }
+    questionSince_ = 0;
 
     // clicked items that are gone from the backpack are done; one that stays is an error
     for (size_t i = 0; i < flights_.size();) {
@@ -118,6 +127,10 @@ void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const 
         return best;
     };
 
+    const auto limitReached = [&] {
+        return rules.maxPerRun > 0 && done_ + static_cast<int>(flights_.size()) >= rules.maxPerRun;
+    };
+
     switch (step_) {
         case Step::Batch: {
             // the game's own "salvage all blue / yellow" buttons, where safe: one click clears a quality
@@ -131,6 +144,8 @@ void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const 
                 batchCount_ = 0;
                 for (uint16_t i = 0; i < snap.itemCount; ++i)
                     batchCount_ += snap.items[i].location == kItemLocationBackpack && snap.items[i].rarity == quality;
+                // the button takes them all: when the run limit does not allow that, they are clicked one by one
+                if (rules.maxPerRun > 0 && done_ + batchCount_ > rules.maxPerRun) continue;
                 QueueClick(button, w, h, kCarefulHoverMs, 200);
                 batchSince_ = now;
                 status_ = quality == ItemRarity::Magic ? "salvage all blue" : "salvage all yellow";
@@ -155,6 +170,7 @@ void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const 
         }
         case Step::Anvil:
             if (nextCandidate() == nullptr) return Finish("");  // nothing left for the item-by-item pass
+            if (limitReached()) return Finish(" (run limit reached)");
             if (snap.ui.salvageButton.x1 <= snap.ui.salvageButton.x0) return Stop("anvil button not found");
             QueueClick(snap.ui.salvageButton, w, h, kCarefulHoverMs, 250);
             status_ = "anvil";
@@ -162,10 +178,9 @@ void SalvageRunner::Tick(const WorldSnapshot& snap, const SafeArea& safe, const 
             break;
         case Step::NextItem: {
             const ItemSnapshot* best = nextCandidate();
-            const bool limitReached = rules.maxPerRun > 0 && done_ + static_cast<int>(flights_.size()) >= rules.maxPerRun;
-            if (best == nullptr || limitReached) {
+            if (best == nullptr || limitReached()) {
                 if (!flights_.empty()) return;  // wait for the last clicks to land
-                return Finish(limitReached ? " (run limit reached)" : "");
+                return Finish(best != nullptr ? " (run limit reached)" : "");
             }
             // fast mode: everything is pipelined, a legendary/set only waits for its own prompt;
             // otherwise one item at a time

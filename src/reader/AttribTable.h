@@ -46,8 +46,9 @@ inline uint32_t AttribKey(uint32_t index) { return 0xFFFFF000u | index; }
 inline uint32_t AttribBucket(uint32_t key, uint32_t mask) { return (key ^ (key >> 12)) & mask; }
 ItemRarity RarityFromQuality(uint32_t qualityLevel, bool inSet);
 
-// Sweepable attribute-block discovery (see SharedScan.h). Disabled (and Finish
-// leaves the table untouched) when no group ids are given.
+// At most this many blocks are remembered (a game has one or two). The newest come first, so blocks it has freed fall off.
+constexpr size_t kMaxAttribBases = 16;
+
 class AttribTable;
 
 // Sweepable attribute-block discovery (see SharedScan.h). Disabled (and Finish

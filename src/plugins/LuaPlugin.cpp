@@ -14,6 +14,9 @@
 #include "lauxlib.h"
 #include "lua.h"
 #include "lualib.h"
+#pragma warning(push, 0)
+#include "lstate.h"  // lua_State::allowhook, see BudgetHook
+#pragma warning(pop)
 
 #include "MonsterAffixes.h"
 #include "Paths.h"
@@ -37,6 +40,8 @@ struct PluginScope {
 
 constexpr size_t kMaxScriptBytes = 1u << 20;
 constexpr size_t kManifestMemory = 1u << 20;  // Lua heap for plugin.lua
+constexpr size_t kMaxText = 4096;             // the longest text of a setting or an input field
+constexpr int kBudgetStep = 1000;             // instructions from one look at the budget to the next
 
 bool ReadScript(const std::filesystem::path& path, std::string& out) {
     File f = OpenFile(path, L"rb");
@@ -89,12 +94,37 @@ static void* LuaAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
     return p;
 }
 
-static void BudgetHook(lua_State* L, lua_Debug*) { luaL_error(L, "script used too many instructions (endless loop?)"); }
-
 // ---- the d3hud.* functions -------------------------------------------------------------------
 
 struct LuaBinding {
     static LuaPlugin* Self(lua_State* L) { return static_cast<LuaPlugin*>(lua_touserdata(L, lua_upvalueindex(1))); }
+
+    // Runs every kBudgetStep instructions on whatever thread of the plugin is busy: a new coroutine inherits the hook, and the
+    // extra space that leads to the plugin. So all of them together have one budget.
+    static void BudgetHook(lua_State* L, lua_Debug*) {
+        LuaPlugin* p = *static_cast<LuaPlugin**>(lua_getextraspace(L));
+        p->spent_ += lua_gethookcount(L);
+        if (p->spent_ < LuaPlugin::kInstructionBudget) return;
+        // Used up: every further instruction is one too many, or a pcall of the plugin's own could catch the error and go on.
+        lua_sethook(L, BudgetHook, LUA_MASKCOUNT, 1);
+        // Lua calls no hook while one runs, and this one does not return: without this the handler of an xpcall, or the
+        // __close of a coroutine that dies of the error, would run without any budget.
+        L->allowhook = 1;
+        luaL_error(L, "script used too many instructions (endless loop?)");
+    }
+
+    // setmetatable (the original is the upvalue) without finalizers: Lua runs those with hooks off, so nothing could stop one.
+    static int SetMetatable(lua_State* L) {
+        if (lua_istable(L, 2)) {
+            lua_pushliteral(L, "__gc");
+            if (lua_rawget(L, 2) != LUA_TNIL) return luaL_error(L, "__gc is not available to plugins");
+            lua_pop(L, 1);
+        }
+        lua_pushvalue(L, lua_upvalueindex(1));
+        lua_insert(L, 1);
+        lua_call(L, lua_gettop(L) - 1, LUA_MULTRET);
+        return lua_gettop(L);
+    }
 
     static void SetNum(lua_State* L, const char* k, double v) {
         lua_pushnumber(L, v);
@@ -669,7 +699,7 @@ struct LuaBinding {
             case D3H_SETTING_FLOAT: { float v = 0; ok = h.get_float(key, &v); lua_pushnumber(L, v); break; }
             case D3H_SETTING_COLOR: { d3h_color v = 0; ok = h.get_color(key, &v); lua_pushinteger(L, v); break; }
             default: {
-                std::string buf(4097, '\0');
+                std::string buf(kMaxText + 1, '\0');
                 ok = h.get_string(key, buf.data(), buf.size());
                 lua_pushstring(L, buf.c_str());
                 break;
@@ -905,12 +935,11 @@ struct LuaBinding {
         return 2;
     }
     static int UiInput(lua_State* L) {
-        char buf[256] = {};
-        const char* cur = luaL_checkstring(L, 2);
-        strncpy_s(buf, sizeof(buf), cur, _TRUNCATE);
-        const bool changed = Ui(L).input_text(luaL_checkstring(L, 1), buf, sizeof(buf)) != 0;
+        std::string buf(kMaxText + 1, '\0');
+        std::string_view(luaL_checkstring(L, 2)).copy(buf.data(), kMaxText);
+        const bool changed = Ui(L).input_text(luaL_checkstring(L, 1), buf.data(), buf.size()) != 0;
         lua_pushboolean(L, changed);
-        lua_pushstring(L, buf);
+        lua_pushstring(L, buf.c_str());
         return 2;
     }
     // ui.combo(label, index (1-based), {"A", "B"})
@@ -979,12 +1008,18 @@ void LuaPlugin::EndFrame(std::chrono::steady_clock::time_point now) {
     windowFrames_ = 0;
 }
 
+int LuaPlugin::Call(int nargs, int nresults) {
+    spent_ = 0;
+    lua_sethook(L_, LuaBinding::BudgetHook, LUA_MASKCOUNT, kBudgetStep);
+    const int rc = lua_pcall(L_, nargs, nresults, 0);
+    lua_sethook(L_, nullptr, 0, 0);
+    return rc;
+}
+
 bool LuaPlugin::Run(int nargs, int nresults) {
     const PluginScope scope(&manifest_.name);
     const auto started = std::chrono::steady_clock::now();
-    lua_sethook(L_, BudgetHook, LUA_MASKCOUNT, kInstructionBudget);
-    const int rc = lua_pcall(L_, nargs, nresults, 0);
-    lua_sethook(L_, nullptr, 0, 0);
+    const int rc = Call(nargs, nresults);
     accumUs_ += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
     ++accumCalls_;
     if (rc == LUA_OK) return true;
@@ -1083,6 +1118,7 @@ std::unique_ptr<LuaPlugin> LuaPlugin::Load(const std::filesystem::path& dir, con
         error = "cannot create a Lua state";
         return nullptr;
     }
+    *static_cast<LuaPlugin**>(lua_getextraspace(L)) = p.get();  // for BudgetHook; every coroutine gets a copy
     // Only the safe libraries: no io, os, debug, package (hence no require / loadfile / dofile).
     struct Lib { const char* name; lua_CFunction open; };
     for (const Lib& lib : {Lib{"_G", luaopen_base}, Lib{LUA_TABLIBNAME, luaopen_table}, Lib{LUA_STRLIBNAME, luaopen_string},
@@ -1103,9 +1139,7 @@ std::unique_ptr<LuaPlugin> LuaPlugin::Load(const std::filesystem::path& dir, con
         lua_setupvalue(L, -2, 1);
         // it gets little memory, so that there is plenty for what we set up after it, outside of protected calls
         p->heap_->limit = p->heap_->used + kManifestMemory;
-        lua_sethook(L, BudgetHook, LUA_MASKCOUNT, kInstructionBudget);
-        const int rc = lua_pcall(L, 0, 1, 0);
-        lua_sethook(L, nullptr, 0, 0);
+        const int rc = p->Call(0, 1);
         p->heap_->limit = kMemoryLimit;
         if (rc != LUA_OK || !lua_istable(L, -1)) {
             error = rc != LUA_OK ? ErrorText(L) : "plugin.lua must return a table";
@@ -1151,10 +1185,13 @@ std::unique_ptr<LuaPlugin> LuaPlugin::Load(const std::filesystem::path& dir, con
     // The sandbox environment of main.lua: whitelisted globals, the standard libraries, `d3hud`.
     lua_newtable(L);  // env
     for (const char* g : {"assert", "error", "ipairs", "next", "pairs", "pcall", "select", "tonumber", "tostring", "type",
-                          "xpcall", "rawequal", "rawget", "rawset", "rawlen", "setmetatable", "getmetatable"}) {
+                          "xpcall", "rawequal", "rawget", "rawset", "rawlen", "getmetatable"}) {
         lua_getglobal(L, g);
         lua_setfield(L, -2, g);
     }
+    lua_getglobal(L, "setmetatable");
+    lua_pushcclosure(L, LuaBinding::SetMetatable, 1);
+    lua_setfield(L, -2, "setmetatable");
     for (const char* lib : {LUA_TABLIBNAME, LUA_STRLIBNAME, LUA_MATHLIBNAME, LUA_UTF8LIBNAME, LUA_COLIBNAME}) {
         lua_getglobal(L, lib);
         lua_setfield(L, -2, lib);

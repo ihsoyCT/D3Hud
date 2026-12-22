@@ -139,13 +139,32 @@ public:
         return out;
     }
 
+    // The keys of a settings text, in its order: for tables whose keys depend on what the file mentions.
+    [[nodiscard]] static std::vector<std::string> KeysOf(std::string_view text) {
+        std::vector<std::string> keys;
+        while (!text.empty()) {
+            const size_t nl = text.find('\n');
+            const std::string_view line = Trim(text.substr(0, nl));
+            text = nl == std::string_view::npos ? std::string_view{} : text.substr(nl + 1);
+            const size_t eq = line.find('=');
+            if (!line.empty() && line.front() != '#' && eq != std::string_view::npos) keys.emplace_back(Trim(line.substr(0, eq)));
+        }
+        return keys;
+    }
+
     // False when the file cannot be opened / written.
-    [[nodiscard]] bool Load(const std::filesystem::path& path) const {
+    [[nodiscard]] static bool ReadFile(const std::filesystem::path& path, std::string& text) {
         File f = OpenFile(path, L"rb");
         if (f == nullptr) return false;
-        std::string text;
+        text.clear();
         char buf[4096];
         for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) text.append(buf, n);
+        return true;
+    }
+
+    [[nodiscard]] bool Load(const std::filesystem::path& path) const {
+        std::string text;
+        if (!ReadFile(path, text)) return false;
         (void)LoadText(text);  // the count only matters to tests
         return true;
     }
