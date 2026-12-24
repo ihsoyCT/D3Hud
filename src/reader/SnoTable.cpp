@@ -119,6 +119,8 @@ static bool IsMonsterGroundEffect(const std::string& name) {
     return names->count(lower) != 0;
 }
 
+bool IsNecromancerCorpse(const std::string& name) { return name == "P6_Necro_Corpse_Flesh"; }
+
 bool ClassifyActor(const std::string& snoKind, const std::string& name, bool hasAcd, bool dead,
                    ActorKind* out) {
     if (IsMonsterGroundEffect(name)) {
@@ -149,6 +151,10 @@ bool ClassifyActor(const std::string& snoKind, const std::string& name, bool has
         return true;
     }
     if (snoKind == "Gizmo") {
+        if (IsNecromancerCorpse(name)) {
+            *out = ActorKind::GroundEffect;
+            return true;
+        }
         if (Contains(name, "Shrine")) {
             // rift pylons are named x1_LR_Shrine_* ("*_ChainPylon" gizmos are act 3 props)
             *out = Contains(name, "LR_Shrine") ? ActorKind::Pylon : ActorKind::Shrine;

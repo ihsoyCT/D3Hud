@@ -310,7 +310,16 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
     int unresolvedCount = 0;
     snap->actorCount = 0;
     snap->health.actorsDropped = 0;
+    // A Necromancer's corpses can lie around by the dozen: they come last, so that they never take a monster's place.
+    std::vector<const RawActor*> order, corpses;
+    order.reserve(raw.size());
     for (const RawActor& a : raw) {
+        const SnoInfo* info = sno.Find(a.sno);
+        (info != nullptr && IsNecromancerCorpse(info->name) ? corpses : order).push_back(&a);
+    }
+    order.insert(order.end(), corpses.begin(), corpses.end());
+    for (const RawActor* actor : order) {
+        const RawActor& a = *actor;
         const SnoInfo* info = sno.Find(a.sno);
         ActorKind kind;
         uint32_t quality;
@@ -729,6 +738,94 @@ static int WatchNearby(const Process& proc, const std::filesystem::path& snoPath
             }
         }
         Sleep(250);
+    }
+    return 0;
+}
+
+// Research probe (--nearby-attrs <text> [--radius R] [--seconds N]): the attributes of every actor within R world units whose
+// name contains <text>, printed when it appears, again whenever one of them changes, and a line when it goes. Shows what
+// tells one actor from another of the same name, e.g. a corpse that can still be used from one that is spent.
+static int WatchNearbyAttribs(const Process& proc, const std::filesystem::path& snoPath, double seconds, double radius,
+                              const std::string& text) {
+    SnoTable sno;
+    if (!LoadSno(snoPath, &sno)) return 1;
+    uint64_t base = 0;
+    int votes = 0;
+    if (!ActorList::FindBase(proc, &base, &votes, true)) {
+        std::print(stderr, "actor array not found (in menus? try again in-world)\n");
+        return 1;
+    }
+    ActorList list;
+    list.setBase(base);
+    std::vector<RawActor> raw;
+    if (!list.Read(proc, &raw)) std::print(stderr, "warning: the actor list is not readable\n");
+    const std::unordered_set<uint32_t> snoIds = sno.Ids();
+    AcdTable acds;
+    acds.Discover(proc, raw, &snoIds, false);
+    AttribTable attribs;
+
+    std::map<std::pair<uint32_t, uint32_t>, std::string> last;  // slot, acd -> what was printed for it
+    ULONGLONG lastDiscover = 0;
+    const ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < static_cast<ULONGLONG>(seconds * 1000.0)) {
+        raw.clear();
+        const RawActor* player = nullptr;
+        if (list.Read(proc, &raw)) {
+            for (const RawActor& a : raw) {
+                const SnoInfo* info = sno.Find(a.sno);
+                if (info != nullptr && info->kind == "Player" && a.hasAcd()) {
+                    player = &a;
+                    break;
+                }
+            }
+        }
+        if (player != nullptr) {
+            const double t = static_cast<double>(GetTickCount64() - t0) / 1000.0;
+            std::set<std::pair<uint32_t, uint32_t>> now;
+            std::vector<uint32_t> missing;
+            for (const RawActor& a : raw) {
+                const SnoInfo* info = sno.Find(a.sno);
+                if (info == nullptr || info->name.find(text) == std::string::npos) continue;
+                const double d = std::hypot(a.x - player->x, a.z - player->z);
+                if (d > radius) continue;
+                const auto key = std::make_pair(a.slot, a.acd);
+                now.insert(key);
+                std::string line = std::format("{} acd={:08X} state={} dead={}", info->name, a.acd, a.state, a.dead ? 1 : 0);
+                AcdItemRecord r;
+                std::vector<AttribEntry> entries;
+                if (!a.hasAcd() || !acds.ReadItem(proc, a.acd, &r) || r.attribGroup == 0) {
+                    line += " (no attributes)";
+                } else if (attribs.Enumerate(proc, r.attribGroup, &entries) == AttribTable::Result::Unresolved) {
+                    missing.push_back(r.attribGroup);
+                    line += " (attributes not found yet)";
+                }
+                std::sort(entries.begin(), entries.end(), [](const AttribEntry& x, const AttribEntry& y) {
+                    return x.index != y.index ? x.index < y.index : x.modifier < y.modifier;
+                });
+                for (const AttribEntry& e : entries) {
+                    if (e.modifier == kAttribNoModifier) line += std::format(" {}={:X}", e.index, e.value);
+                    else line += std::format(" {}:{}={:X}", e.index, e.modifier, e.value);
+                }
+                std::string& before = last[key];
+                if (before == line) continue;
+                std::print("t={:6.2f} {} [{:4}] d={:5.1f} {}\n", t, before.empty() ? "new " : "now ", a.slot, d, line);
+                before = std::move(line);
+            }
+            for (auto it = last.begin(); it != last.end();) {
+                if (now.count(it->first)) {
+                    ++it;
+                    continue;
+                }
+                std::print("t={:6.2f} gone [{:4}] acd={:08X}\n", t, it->first.first, it->first.second);
+                it = last.erase(it);
+            }
+            if (!missing.empty() && GetTickCount64() - lastDiscover > 3000) {
+                attribs.Discover(proc, missing, false);
+                lastDiscover = GetTickCount64();
+            }
+        }
+        fflush(stdout);
+        Sleep(100);
     }
     return 0;
 }
@@ -2527,6 +2624,7 @@ int main(int argc, char** argv) {
     bool probeAffixes = false;
     bool playerAttribs = false;
     bool nearby = false;
+    std::string nearbyAttrs;  // --nearby-attrs <part of the name>
     double nearbyRadius = 60.0;
     bool elitesLog = false, elitesAll = false;
     double logInterval = 1.0;
@@ -2553,6 +2651,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--affixes")) probeAffixes = true;
         else if (!strcmp(argv[i], "--player-attrs")) playerAttribs = true;
         else if (!strcmp(argv[i], "--nearby")) nearby = true;
+        else if (!strcmp(argv[i], "--nearby-attrs") && i + 1 < argc) nearbyAttrs = argv[++i];
         else if (!strcmp(argv[i], "--elites-log")) elitesLog = true;
         else if (!strcmp(argv[i], "--elites-all")) elitesAll = true;
         else if (!strcmp(argv[i], "--interval") && i + 1 < argc) logInterval = std::clamp(atof(argv[++i]), 0.2, 30.0);
@@ -2626,6 +2725,8 @@ int main(int argc, char** argv) {
         if (elitesLog)
             return RecordElites(*proc, sno, publishSeconds > 0 ? publishSeconds : 600.0, nearbyRadius, logInterval, elitesAll);
         if (nearby) return WatchNearby(*proc, sno, publishSeconds > 0 ? publishSeconds : 120.0, nearbyRadius);
+        if (!nearbyAttrs.empty())
+            return WatchNearbyAttribs(*proc, sno, publishSeconds > 0 ? publishSeconds : 120.0, nearbyRadius, nearbyAttrs);
         if (playerAttribs) return WatchPlayerAttribs(*proc, sno, publishSeconds > 0 ? publishSeconds : 120.0);
         if (uiWatch != nullptr) {
             // --ui-watch <substring> [--seconds N]: poll the memory of the matching UI controls

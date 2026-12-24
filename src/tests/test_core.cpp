@@ -296,6 +296,10 @@ static void TestClassifyActor() {
                              "p75_itemPassive_unique_ring_017_dome_purple_red"})
         CHECK(ClassifyActor("ClientEffect", dome, false, kAlive, &k) && k == ActorKind::GroundEffect);
     CHECK(!ClassifyActor("ClientEffect", "p2_itemPassive_unique_blizzconRing_fire_orbit", false, kAlive, &k));
+    // the corpses a Necromancer can use, but not the effects of using them
+    CHECK(ClassifyActor("Gizmo", "P6_Necro_Corpse_Flesh", true, kAlive, &k) && k == ActorKind::GroundEffect);
+    CHECK(IsNecromancerCorpse("P6_Necro_Corpse_Flesh") && !IsNecromancerCorpse("P6_Necro_FakeCorpse"));
+    CHECK(!ClassifyActor("ClientEffect", "p6_necro_corpseExplosion_explosion_blastWave", false, kAlive, &k));
 }
 
 static void TestAcdItemDecode() {
@@ -1061,6 +1065,7 @@ static void TestPlayerStats() {
     CHECK(HeroClassFromActorName("DemonHunter_Female") == HeroClass::DemonHunter);
     CHECK(HeroClassFromActorName("WitchDoctor_Male") == HeroClass::WitchDoctor);
     CHECK(HeroClassFromActorName("Necromancer_Female") == HeroClass::Necromancer);
+    CHECK(HeroClassFromActorName("p6_Necro_Male") == HeroClass::Necromancer);  // what the game really calls it
     CHECK(HeroClassFromActorName("x1_Crusader_Male") == HeroClass::Crusader);
     CHECK(HeroClassFromActorName("Zombie_A") == HeroClass::Unknown && HeroClassFromActorName(nullptr) == HeroClass::Unknown);
 }
@@ -2431,6 +2436,57 @@ static void TestGroundEffectsPlugin() {
     CHECK(fake::g.segments.empty());
 
     if (p->disabled()) fprintf(stderr, "groundeffects: %s", p->lastError().c_str());
+    CHECK(!p->disabled());
+}
+
+static void TestCorpsesPlugin() {
+    namespace fs = std::filesystem;
+    fake::g.Reset();
+    const d3h_host host = fake::MakeHost();
+    std::string err;
+    auto p = LuaPlugin::Load(fs::path(D3HUD_SOURCE_DIR) / L"plugins" / L"corpses", host, err);
+    CHECK(p != nullptr);
+    if (p == nullptr) {
+        fprintf(stderr, "corpses: %s\n", err.c_str());
+        return;
+    }
+    auto ground = [](const char* name, float x) {
+        d3h_actor a = fake::Actor(D3H_ACTOR_GROUND_EFFECT, x, -1.f, name);
+        a.pos = {x, 100.f};
+        return a;
+    };
+    auto show = [] {
+        fake::g.segments.clear();
+        fake::Fire(D3H_EVENT_SNAPSHOT);
+        fake::Fire(D3H_EVENT_FRAME);
+        return fake::g.segments.size();
+    };
+    const char* kCorpse = "P6_Necro_Corpse_Flesh";
+    fake::g.player.valid = 1;
+    fake::g.player.hero_class = static_cast<int32_t>(HeroClass::Necromancer);
+
+    // one ring per corpse, of the radius and colour set; other ground effects are not this plugin's
+    fake::g.actors = {ground(kCorpse, 130.f), ground(kCorpse, 160.f), ground("monsterAffix_Desecrator_damage_AOE", 190.f)};
+    CHECK(show() == 32);
+    CHECK(!fake::g.segments.empty() && fake::g.segments[0].color == 0xDC40FFB0u);
+    CHECK(!fake::g.segments.empty() && std::abs(fake::g.segments[0].a.x - 132.5f) < 0.01f);
+
+    // a used corpse is gone from the list, and so is its ring
+    fake::g.actors = {ground(kCorpse, 160.f)};
+    CHECK(show() == 16);
+
+    // the big map hides them; another class cannot use them; an unknown class (not read yet) sees them
+    fake::g.frame.ui_flags = D3H_UI_BIG_MAP;
+    CHECK(show() == 0);
+    fake::g.frame.ui_flags = 0;
+    fake::g.player.hero_class = static_cast<int32_t>(HeroClass::Wizard);
+    CHECK(show() == 0);
+    fake::g.player.hero_class = static_cast<int32_t>(HeroClass::Unknown);
+    CHECK(show() == 16);
+    fake::g.player.valid = 0;
+    CHECK(show() == 16);
+
+    if (p->disabled()) fprintf(stderr, "corpses: %s", p->lastError().c_str());
     CHECK(!p->disabled());
 }
 
@@ -3948,6 +4004,7 @@ int main() {
     TestIllusionMarker();
     TestEffectsPlugin();
     TestGroundEffectsPlugin();
+    TestCorpsesPlugin();
     TestRiftLogPlugin();
     TestPlayerStatsPlugin();
     TestGroundEffectList();

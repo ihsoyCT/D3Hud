@@ -57,6 +57,7 @@ Read them as examples: they are complete and tested.
 | `damagemeter/` | DPS, fights, time to kill | measuring from `actors()` over time, a dock panel, a box |
 | `effects/` | buffs and cooldowns with their time left | `effects()`, a dock panel, a box with bars, choice settings |
 | `groundeffects/` | rings on the ground for the Oculus Ring and Altar of Rites circles and for the areas elite monsters leave, with the seconds left | actors of kind `ground_effect`, `world_to_screen` rings, first-seen timing |
+| `corpses/` | a ring around every corpse a Necromancer can use | actors of kind `ground_effect` told apart by name, `player().class_id` |
 | `materials/` | gold, blood shards, keystones and crafting materials: a list with the gains, and a four-row table while the inventory is open | `wallet()`, a dock panel, a box that shows only with the inventory open |
 | `cube/` | the powers active in Kanai's Cube (weapon, armor, jewelry, universal) in a box that shows only with the inventory open | `cube()`, a box that shows only with the inventory open |
 | `convention/` | seconds until the Convention of Elements element you want | a per-class table with a learned fallback from `effect.slot`, hidden settings as memory, pictures, a box |

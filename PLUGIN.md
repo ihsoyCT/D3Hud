@@ -435,7 +435,7 @@ friendlier names.
 | 2 | `d3hud.effects()`, `frame().effect_count` |
 | 3 | `d3hud.box{}`: movable boxes with a host-drawn fill and border |
 | 4 | `d3hud.image()`, `d3hud.draw_image()` |
-| 5 | actor kind `ground_effect` (`d3hud.kind.ground_effect`): the circles the Oculus Ring and the Altar of Rites leave on the ground, and the areas elite affixes leave (the `name` says which) |
+| 5 | actor kind `ground_effect` (`d3hud.kind.ground_effect`): the circles the Oculus Ring and the Altar of Rites leave on the ground, and the areas elite affixes leave (the `name` says which). Since then also the corpses a Necromancer can use (`P6_Necro_Corpse_Flesh`) |
 | 6 | `d3hud.wallet()`: gold, blood shards and crafting materials |
 | 7 | `d3hud.player()`, `d3hud.skills()`, `d3hud.health()`, `frame().skill_count` |
 | 8 | `item.stack` |

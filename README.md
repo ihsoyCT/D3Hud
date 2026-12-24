@@ -200,6 +200,10 @@ Small Lua scripts in the `plugins` folder add features without rebuilding the pr
   while standing next to it), give its radius in game units, and remove an entry to stop drawing it. The reader picks the
   change up from `plugins.ini` within a few seconds.
 
+- **Corpses** (`plugins/corpses`) draws a ring around every corpse a Necromancer's skills can use (Corpse Explosion, Corpse Lance,
+  Devour, Revive); the ring goes when the corpse is used. Colour, opacity, size and line thickness are options. Other
+  classes see nothing.
+
 - **Rift log** (`plugins/riftlog`) is a panel with the rift in progress and the last runs (12 by default, kept between sessions):
   greater rift level, time, when the guardian appeared, deaths, paragon experience gained, the time left in a greater rift, and
   how long chosen buffs were up (open "Buffs on you right now" in the panel while the buff is up and click it, e.g. Squirt's

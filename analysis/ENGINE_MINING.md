@@ -430,6 +430,14 @@ holds the radii. TurboHUD finds the Oculus differently: a `Generic_Proxy` monste
 for the Oculus Ring power is 1, radius 10, counted down from 7 (we measured 7.4 s on the dome effect, and the user measured about 9.5).
 Not checked in game yet: that these 13 actors really show up near the player and that the radii fit.
 
+**Corpses a Necromancer can use (seen live 2026-12-24 with `--nearby` and `--nearby-attrs Necro_Corpse`)**: not the dead monsters
+but an actor of their own, `Gizmo` `P6_Necro_Corpse_Flesh` (454066), one per corpse. While the user was using corpses the actors
+simply went from the list: no spent state or charge count was seen on one that stayed, so an actor in the list is a corpse that can be
+used. Attributes: 1461 holds 488566..488632, one value per kind of monster, probably `Necromancer_Corpse_Source_Monster_SNO`
+(tsv 1455, so + 6 here; not confirmed: the ids are not in the actor table, they may be Monster SNOs);
+no owner attribute was there in a solo game, so whether another player's corpses can be told apart is not known. The
+actor's state is 5 near the player; far away (from about 60 units) it was 4, 1 or 0, with the attributes unchanged.
+
 ## Gold, blood shards and crafting materials (the wallet; found live 2026-10-31)
 
 Not attributes of the player and not item records (`--stacks` lists every placed item: gems in the backpack carry their stack in

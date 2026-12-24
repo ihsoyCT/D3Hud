@@ -69,7 +69,7 @@ D3Hud.Reader.exe --selftest                                # reader smoke test (
    controls and `--ui-watch <text> --seconds N` while playing to see which fields change. Measure first,
    then code; write what you found into `analysis/ENGINE_MINING.md`. Prefer reading UI geometry/values
    over new memory scans. The player's own attributes (buffs, cooldowns) are watched with `--player-attrs`, and effects on the ground (the actors the map
-   drops) with `--nearby`. Monsters (elites, their minions, copies such as Illusionist clones) are recorded with
+   drops) with `--nearby`; `--nearby-attrs <text>` prints the attributes of those whose name contains the text, and their changes. Monsters (elites, their minions, copies such as Illusionist clones) are recorded with
    `--elites-log [--radius R] [--seconds N] [--interval S] [--elites-all]`: one row per monster and second with its
    whole attribute group and raw records in `dumps/elites_<time>.tsv`, to compare offline.
 5. **Pure logic goes in `src/core`** with a test in `src/tests/test_core.cpp`

@@ -69,6 +69,10 @@ bool IsBonusDrop(const std::string& itemType, const std::string& itemName);
 bool ClassifyActor(const std::string& snoKind, const std::string& name, bool hasAcd, bool dead,
                    ActorKind* out);
 
+// Pure (unit-tested): a corpse a Necromancer's skills can use. The game makes this actor for each one and removes it when the
+// corpse is used (see analysis/ENGINE_MINING.md). ClassifyActor calls it a GroundEffect.
+bool IsNecromancerCorpse(const std::string& name);
+
 // The names (any case) of the actors ClassifyActor calls ActorKind::GroundEffect; replaces the list in use (the built-in
 // areas of kDefaultGroundEffects until this is called). Thread-safe.
 void SetGroundEffectNames(const std::vector<std::string>& names);
