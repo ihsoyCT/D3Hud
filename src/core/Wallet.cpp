@@ -2,27 +2,23 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 
 namespace d3hud {
 
 namespace {
 
-uint32_t Word(const uint8_t* p, size_t byteOffset) {
-    uint32_t v;
-    memcpy(&v, p + byteOffset, 4);
-    return v;
-}
-
-uint64_t Amount(const uint8_t* p, size_t record) {
+uint64_t Word(const uint8_t* p, size_t record, size_t byteOffset) {
     uint64_t v;
-    memcpy(&v, p + record * kWalletRecord, 8);
+    memcpy(&v, p + record * kWalletRecord + byteOffset, 8);
     return v;
 }
 
-uint32_t Clamp32(uint64_t v) { return static_cast<uint32_t>(std::min<uint64_t>(v, 0xFFFFFFFFu)); }
+uint64_t Amount(const uint8_t* p, size_t record) { return Word(p, record, 0x08); }
 
-// record index (0 = gold) of each material
-constexpr int kMaterialRecord[kMaterialCount] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 21, 20, 13, 14, 15, 16};
+constexpr size_t kGoldRecord = 0;
+constexpr size_t kBloodShardRecord = 1;
+constexpr size_t kMaterialRecord[kMaterialCount] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 21, 20, 13, 14, 15, 16};
 
 }  // namespace
 
@@ -37,20 +33,24 @@ const char* MaterialKey(int index) {
 }
 
 bool LooksLikeWallet(const uint8_t* p) {
-    for (size_t k = 0; k < 12; ++k) {
-        const size_t o = k * kWalletRecord;
-        if (Word(p, o + 0x10) != k + 1 || Word(p, o + 0x14) != 0 || Word(p, o + 0x08) != 0 || Word(p, o + 0x0C) != 0)
-            return false;
+    for (size_t k = 0; k < kWalletRecords; ++k) {
+        if (Word(p, k, 0x00) != k || Word(p, k, 0x10) != 0) return false;
+        if (k != kGoldRecord && Amount(p, k) > UINT32_MAX) return false;  // an address, not an amount
     }
     return true;
 }
 
 void DecodeWallet(const uint8_t* p, WalletSnapshot* out) {
     *out = WalletSnapshot{};
-    out->gold = Amount(p, 0);
-    out->bloodShards = Clamp32(Amount(p, 1));
-    for (int i = 0; i < kMaterialCount; ++i) out->materials[i] = Clamp32(Amount(p, static_cast<size_t>(kMaterialRecord[i])));
+    out->gold = Amount(p, kGoldRecord);
+    out->bloodShards = static_cast<uint32_t>(Amount(p, kBloodShardRecord));
+    for (int i = 0; i < kMaterialCount; ++i) out->materials[i] = static_cast<uint32_t>(Amount(p, kMaterialRecord[i]));
     out->valid = 1;
+}
+
+bool WalletIsEmpty(const WalletSnapshot& w) {
+    return w.gold == 0 && w.bloodShards == 0 &&
+           std::all_of(std::begin(w.materials), std::end(w.materials), [](uint32_t n) { return n == 0; });
 }
 
 }  // namespace d3hud

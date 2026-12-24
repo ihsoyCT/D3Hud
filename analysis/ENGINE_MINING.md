@@ -445,16 +445,22 @@ attribute `ItemStackQuantityLo`/`Hi`, live indices 401/400 = the tsv's 396/395 +
 of the game's material panel sit together in one table, found by searching the heap for the panel's numbers with `--find-values`
 (`7338,9174,6797,11404,494,195` found exactly one place):
 
-- 24-byte records, record k = currency id k: `+0x00 u64 amount, +0x08 u64 0, +0x10 u32 id, +0x14 u32 0`.
-- id 1 gold (3,219,835,433 = 0xBFEACA29, above 2^31), id 2 blood shards, id 3 not used here, ids 4..13 Reusable Parts, Arcane Dust,
+- 22 records of 24 bytes, record k = currency id k (0..21): `+0x00 u64 id, +0x08 u64 amount, +0x10 u64 0`. (Read as "amount first,
+  ids from 1" until 2026-12-23, 8 bytes too late: that is why the last id seemed not to be filled.)
+- id 0 gold (3,219,835,433 = 0xBFEACA29, above 2^31), 1 blood shards, 2 not used here, 3..12 Reusable Parts, Arcane Dust,
   Veiled Crystal, Death's Breath, Forgotten Soul, Khanduran Rune, Caldeum Nightshade, Arreat War Tapestry, Corrupted Angel Flesh,
-  Westmarch Holy Water (the panel's order, all matched the screenshot). Ids 14..16 hold 1 and 17..20 hold 0; the user's Hellfire materials read 0, 1, 1, 1 (Leoric's Regret, Vial, Idol, Heart), so 14..16 are taken as Vial, Idol, Heart (all 1: their order is a guess) and 17 as Leoric's Regret; 18..20 are unknown. Id 21 holds 54 = the Greater Rift Keystones (the user had 54), and
-  Primordial Ashes (195) is the record after it; that last record's id word is not filled (a different allocation follows), so the
-  ashes are read by position. The Hellfire materials were not identified (Leoric's Regret showed 0).
+  Westmarch Holy Water (the panel's order, all matched the screenshot). The user's Hellfire materials read 0, 1, 1, 1 (Leoric's
+  Regret, Vial, Idol, Heart), and ids 13..15 hold 1, 16..19 hold 0: so 13..15 are taken as Vial, Idol, Heart (all 1: their order
+  is a guess) and 16 as Leoric's Regret (a guess); 17..19 are unknown. 20 Greater Rift Keystones (54, as in the game),
+  21 Primordial Ashes (195).
 - The game keeps one such table per player slot, eight evenly spaced (0xE7F0 apart); only ours holds numbers. `WalletTable` keeps all
-  hits and uses the first table that holds anything.
-- Found by shape (the ids of the first twelve records are 1, 2, 3, ... with zero filler words, `LooksLikeWallet`), one heap pass in a
-  background thread, repeated (at most every 8 s) when a read fails the shape check. Published as `WorldSnapshot::wallet`
+  hits and uses the first table that holds anything. A new character (seen live 2026-12-23, level 1) has eight empty tables: all zero
+  is then the right answer.
+- Found by shape (`LooksLikeWallet`): all 22 ids in their place, every third word zero, every amount but gold within 32 bits. Checking
+  only the first twelve records is not enough: the game also has a list of 20 heap addresses in 24-byte records that are numbered the
+  same way. With the new character it was the only "table" that held something, and every material read 4294967295 (an address
+  cut to 32 bits). One heap pass in a background thread, repeated (at most every 8 s) when a read fails the shape check. Published as
+  `WorldSnapshot::wallet`
   (snapshot version 14) and to plugins as `d3hud.wallet()` (API 6). Probes: `--wallet`, `--stacks`, `--find-values a,b,c`.
 
 ## Player stats and skills (the player's attribute map; measured live 2026-11-01, Demon Hunter level 70)

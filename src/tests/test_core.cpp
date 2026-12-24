@@ -42,6 +42,7 @@
 #include "GroundEffects.h"
 #include "PlayerStats.h"
 #include "SnoTable.h"
+#include "WalletTable.h"
 
 using namespace d3hud;
 
@@ -1257,25 +1258,32 @@ static void TestArmory() {
     CHECK(!ArmoryTableIsDelimited(0, 0x7949018C, known));
 }
 
-static void TestWallet() {
-    // a table as measured live: gold (more than 32 bits), blood shards, an unused id, then materials; ids count up
-    std::vector<uint8_t> t(kWalletBytes + 64, 0xAB);
-    auto put64 = [&](size_t record, uint64_t v) { memcpy(t.data() + record * kWalletRecord, &v, 8); };
-    for (size_t k = 0; k < kWalletRecords; ++k) {
-        memset(t.data() + k * kWalletRecord, 0, kWalletRecord);
-        const uint32_t id = static_cast<uint32_t>(k + 1);
-        memcpy(t.data() + k * kWalletRecord + 0x10, &id, 4);
+// A table as the game keeps it, with something else behind it: every id in its place, the amounts given, the rest zero.
+struct FakeWallet {
+    std::vector<uint8_t> mem = std::vector<uint8_t>(kWalletBytes + 64, 0xAB);
+    explicit FakeWallet(std::initializer_list<std::pair<size_t, uint64_t>> amounts = {}) {
+        for (size_t k = 0; k < kWalletRecords; ++k) Put(k, k, 0, 0);
+        for (const auto& [record, amount] : amounts) Put(record, record, amount, 0);
     }
-    put64(0, 5000000000ull);
-    put64(1, 1032);
-    put64(3, 7338);   // reusable parts
-    put64(12, 1411);  // Westmarch holy water, the tenth
-    put64(20, 54);    // greater rift keystones
-    put64(13, 1);     // vial of putridness (id 14)
-    put64(21, 195);   // primordial ashes: the last record
-    CHECK(LooksLikeWallet(t.data()));
+    void Put(size_t record, uint64_t id, uint64_t amount, uint64_t third) {
+        const uint64_t words[3] = {id, amount, third};
+        memcpy(mem.data() + record * kWalletRecord, words, sizeof(words));
+    }
+    uint64_t base() const { return reinterpret_cast<uint64_t>(mem.data()); }
+};
+
+static void TestWallet() {
+    // as measured live: gold (more than 32 bits), blood shards, an unused id, then materials
+    FakeWallet t({{0, 5000000000ull},
+                  {1, 1032},
+                  {3, 7338},    // reusable parts
+                  {12, 1411},   // Westmarch holy water, the tenth
+                  {13, 1},      // vial of putridness
+                  {20, 54},     // greater rift keystones
+                  {21, 195}});  // primordial ashes: the last record
+    CHECK(LooksLikeWallet(t.mem.data()));
     WalletSnapshot w;
-    DecodeWallet(t.data(), &w);
+    DecodeWallet(t.mem.data(), &w);
     CHECK(w.valid == 1 && w.gold == 5000000000ull && w.bloodShards == 1032);
     CHECK(w.materials[static_cast<int>(Material::ReusableParts)] == 7338);
     CHECK(w.materials[static_cast<int>(Material::WestmarchHolyWater)] == 1411);
@@ -1283,14 +1291,61 @@ static void TestWallet() {
     CHECK(w.materials[static_cast<int>(Material::GreaterRiftKeystone)] == 54);
     CHECK(w.materials[static_cast<int>(Material::VialOfPutridness)] == 1 && w.materials[static_cast<int>(Material::LeoricsRegret)] == 0);
     CHECK(std::string(MaterialKey(static_cast<int>(Material::DeathsBreath))) == "deaths_breath" && std::string(MaterialKey(99)).empty());
-    // not a table: a wrong id, a filler word that is not zero
-    t[5 * kWalletRecord + 0x10] = 9;
-    CHECK(!LooksLikeWallet(t.data()));
-    t[5 * kWalletRecord + 0x10] = 6;
-    t[2 * kWalletRecord + 0x08] = 1;
-    CHECK(!LooksLikeWallet(t.data()));
+    CHECK(!WalletIsEmpty(w) && WalletIsEmpty(WalletSnapshot{}));
+    // not a table: a wrong id, a third word that is not zero, more than 32 bits of a material - in any record, also the last
+    for (const size_t k : {size_t{0}, size_t{1}, size_t{5}, size_t{12}, kWalletRecords - 1}) {
+        FakeWallet id({{3, 7338}}), third({{3, 7338}}), amount({{3, 7338}});
+        CHECK(LooksLikeWallet(id.mem.data()));
+        id.Put(k, k + 100, 0, 0);
+        third.Put(k, k, 0, 1);
+        amount.Put(k, k, 0x100000000ull, 0);
+        CHECK(!LooksLikeWallet(id.mem.data()));
+        CHECK(!LooksLikeWallet(third.mem.data()));
+        CHECK(LooksLikeWallet(amount.mem.data()) == (k == 0));  // gold may be that much
+    }
     std::vector<uint8_t> zeros(kWalletBytes, 0);
     CHECK(!LooksLikeWallet(zeros.data()));
+}
+
+// A new character owns nothing, so every table of the game is empty. The reader then showed a list of addresses that is
+// numbered like a table (seen live 2026-12-23): 4294967295 of every material, and the cube automation took it for plenty.
+static void TestWalletOfNewCharacter() {
+    const std::optional<Process> proc = Process::OpenByPid(GetCurrentProcessId());
+    CHECK(proc.has_value());
+    if (!proc) return;
+    FakeWallet list;  // as it was in the game: 20 entries, the last two with something in the third word
+    for (size_t k = 0; k < 20; ++k) list.Put(k, k, 0x1C09AE07BE8ull + 24 * k, k == 18 ? 0x1C09ADB7398ull : k == 19 ? 0xC0000000ull : 0);
+    list.Put(20, 0, 0, 0x7FF74BB86EADull);
+    list.Put(21, 0, 0x1C09ADB7060ull, 0x101);
+    FakeWallet longer;  // the same list with more entries: only the addresses give it away
+    for (size_t k = 0; k < kWalletRecords; ++k) longer.Put(k, k, 0x1C09AE07BE8ull + 24 * k, 0);
+    CHECK(!LooksLikeWallet(list.mem.data()) && !LooksLikeWallet(longer.mem.data()));
+
+    // a table per player slot, ours is not the first one
+    FakeWallet other, ours;
+    WalletTable table;
+    const auto search = [&] {
+        WalletScan scan;
+        for (const FakeWallet* f : {&list, &longer, &other, &ours}) scan.Match(f->mem.data(), f->mem.size(), f->base(), f->mem.size());
+        table.SetBases(scan.hits());
+        return scan.hits();
+    };
+    CHECK((search() == std::vector<uint64_t>{other.base(), ours.base()}));
+    WalletSnapshot w;
+    CHECK(table.Read(*proc, &w) && w.valid == 1 && WalletIsEmpty(w));
+    CHECK(UpgradeRareAffordable(w) == 0);
+    // also when the address is known already and the memory was used for something else since
+    table.SetBases({list.base(), longer.base(), other.base(), ours.base()});
+    CHECK(table.Read(*proc, &w) && w.valid == 1 && WalletIsEmpty(w));
+    ours.Put(0, 0, 17, 0);  // the first gold
+    CHECK(table.Read(*proc, &w) && w.gold == 17 && w.materials[0] == 0);
+    // everything spent but the materials: it is still ours
+    ours.Put(0, 0, 0, 0);
+    ours.Put(3, 3, 5, 0);
+    CHECK(table.Read(*proc, &w) && w.gold == 0 && w.materials[static_cast<int>(Material::ReusableParts)] == 5);
+    // no table left: say so, the reader then searches again
+    table.SetBases({list.base(), longer.base()});
+    CHECK(!table.Read(*proc, &w));
 }
 
 static void TestDisplayNames() {
@@ -3983,6 +4038,7 @@ int main() {
     TestEffects();
     TestGameClock();
     TestWallet();
+    TestWalletOfNewCharacter();
     TestArmory();
     TestItemTags();
     TestCube();
