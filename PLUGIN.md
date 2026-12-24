@@ -12,7 +12,7 @@ reasons behind the design see `PLUGIN_PLAN.md`; for the rules when changing the 
 - [Boxes](#boxes): what the user can move
 - [Panels, pages and widgets](#panels-pages-and-widgets)
 - [Settings](#settings)
-- [Shared libraries](#shared-libraries): `draw`, `fmt`, `store`
+- [Shared libraries](#shared-libraries): `draw`, `fmt`, `store`, `paragon`
 - [The C host API](#the-c-host-api) and the [version history](#api-versions)
 
 ## How a plugin is loaded
@@ -31,7 +31,8 @@ plugins/myplugin/
 - Every folder of `plugins/` with a `plugin.lua` is loaded at start, in alphabetical order, one Lua state each. There is **no
   reload**: restart the overlay after changing a plugin.
 - `main.lua` runs once, at load. This is where a plugin registers everything it has: settings, event handlers, boxes, panels,
-  pages. After that the host calls the registered functions.
+  pages. After that the host calls the registered functions. If `main.lua` ends with an error the plugin is not loaded, and
+  nothing it had registered until then stays.
 - An error inside a call is logged with the plugin's name (Settings > Plugins). After **5 errors** the plugin is switched off
   until the next start.
 - The user can switch a plugin off and on at **Settings > Plugins** (an *enabled* checkbox): off, none of its code runs and its
@@ -43,12 +44,13 @@ plugins/myplugin/
 
 A plugin is meant to read and to draw, never to play. It has `string`, `table`, `math`, `utf8`, `coroutine` and the basic
 functions (`pairs`, `ipairs`, `pcall`, `select`, `tostring`, `tonumber`, `type`, `error`, `assert`, `setmetatable`, ...) and
-**no** `io`, `os`, `debug`, `package`, `load`, `dofile`, `print`, `collectgarbage`, `string.dump`; text chunks only.
+**no** `io`, `os`, `debug`, `package`, `load`, `dofile`, `print`, `collectgarbage`, `string.dump`; text chunks only. A metatable
+with a `__gc` is refused.
 
 | Limit | Value |
 |---|---|
 | Lua memory per plugin | 32 MB |
-| Lua instructions per call from the host | 2 million (a longer call is stopped and counts as an error) |
+| Lua instructions per call from the host | 2 million, coroutines included. A longer call is stopped and counts as an error; a `pcall` in the plugin cannot keep it going. What one library function does by itself is not counted (a `string.find` with a pattern that has to try everything) |
 | Errors before the plugin is switched off | 5 |
 | Pictures | `name.png` in the plugin's own folder, 2 MB, 1024 x 1024 px, 64 per plugin |
 
@@ -109,7 +111,8 @@ as an array; `actor(i)` returns one or `nil`. Each has:
 | `rarity` | ground items: 0 common, 1 magic, 2 rare, 3 legendary, 4 set, 5 unknown |
 | `ancient`, `primal`, `bonus`, `unidentified` | ground items: booleans |
 | `used` | pylons and shrines: already clicked |
-| `flags` | the raw bits: 1 ancient, 2 primal, 4 bonus, 8 unidentified, 16 used |
+| `flags` | the raw bits: 1 ancient, 2 primal, 4 bonus, 8 unidentified, 16 used, 32 illusion |
+| `illusion` | elites and bosses: true for a copy of another monster (an Illusionist's illusions, a guardian's clones): not the real one, its life is no target and it vanishes with whatever it has left (API 12) |
 
 Dead monsters are not in the list. `actors()` copies every actor into a table: call it **once per frame** and keep the result.
 
@@ -125,7 +128,7 @@ and legendary, set and bonus items lying on the ground.
 | `rarity` | as for actors |
 | `location` | 0 backpack, 1 head, 2 torso, 3 off hand, 4 main hand, 5 hands, 6 waist, 7 feet, 8 shoulders, 9 legs, 10 bracers, 11/12 rings, 13 neck, 15 stash, 254 on the ground, 255 unknown |
 | `grid_x`, `grid_y`, `height` | cell of the backpack or stash (stash: `grid_y` counts tabs * 10 + row) and height in cells |
-| `verdict` | what the built-in salvage rules say: 0 unknown, 1 junk, 2 keep, 3 check |
+| `verdict` | what the built-in salvage rules say about an item in the backpack: 1 a salvage run would destroy it, 2 a rule keeps it (safe area, never-salvage lists, quality, primal, Armory, ...), 0 nothing (it is somewhere else, or not read yet). 3 is not used |
 | `augment_rank` | Caldesann's Despair gem rank (0 = none) |
 | `stack` | stack size of gems and crafting materials (API 8), 0 for everything else |
 | `flags` | as for actors |
@@ -137,6 +140,13 @@ while the reader has not found them (no character in the world yet). Keys: `gold
 `arcane_dust`, `veiled_crystal`, `deaths_breath`, `forgotten_soul`, `khanduran_rune`, `caldeum_nightshade`,
 `arreat_war_tapestry`, `corrupted_angel_flesh`, `westmarch_holy_water`, `primordial_ashes`, `greater_rift_keystone` and the Hellfire materials `vial_of_putridness`, `idol_of_terror`, `heart_of_fright`, `leorics_regret` (which of the first three is which is a guess: all three read 1). The numbers are read about twice a
 second. Gem stacks in the backpack are not part of it (they are item stacks).
+
+### Kanai's Cube: `d3hud.cube()` (API 13)
+
+The powers that are active in the cube right now: `{ weapon, armor, jewelry, universal, count }`. The first four are item names
+(`"In-geom"`; the key is absent for an empty slot, and a name the host does not know reads `"Item 508DE899"`), `count` is how
+many slots are filled. `nil` while the reader has not found the cube data: it finds them by the list of extracted items that
+sits right behind them, so a character that has never extracted anything has no data. Read about once a second.
 
 ### Player: `d3hud.player()` (API 7)
 
@@ -299,7 +309,7 @@ d3hud.box{
 Both draw with the same small set of widgets and are called only while they are on screen.
 
 - `d3hud.panel{ id, title, width, height, draw = function(ui) ... end }` is a **dock panel**: a tab in the dock, expanding when
-  hovered, pinned with F8 + click, draggable. `width` and `height` greater than 0 make it resizable. The host remembers its
+  hovered, pinned with Ctrl + click (the key is a user setting), draggable. `width` and `height` greater than 0 make it resizable. The host remembers its
   place and offers *show in dock*, *keep open* and *reset position* on the plugin's page. Every panel also gets a row in Settings > Hotkeys ("Toggle panel: ...", unbound until the user picks a key) that pins or unpins it; the plugin does nothing for this. Boxes (`d3hud.box`) are drawn below the panels and settings windows.
 - `d3hud.page{ id, title, group, order, draw = function(ui) ... end }` is a **page of the Settings window** for what the schema of
   [settings](#settings) cannot express. The plugin's *first* page also shows its options, its dock panel controls and its box
@@ -317,7 +327,7 @@ Both draw with the same small set of widgets and are called only while they are 
 | `ui.slider_int(label, v, min, max)`, `ui.slider_float(label, v, min, max [, "%.2f"])` | `changed, value` (the format is one of `%.0f`, `%.1f`, `%.2f`, `%.3f`) |
 | `ui.combo(label, index, {items})` | `changed, index` (1-based) |
 | `ui.color_edit(label, rgb)` | `changed, rgb`; a label starting with `##` gives a compact swatch |
-| `ui.input_text(label, text)` | `changed, text` |
+| `ui.input_text(label, text)` | `changed, text` (up to 4096 characters) |
 | `ui.collapsing_header(label)` | true while open |
 | `ui.is_item_hovered()`, `ui.tooltip(text)` | for the last widget |
 
@@ -339,7 +349,7 @@ d3hud.set("scale", 2)
 | `"bool"` | boolean | |
 | `"int"`, `"float"` | number | clamped to `min`..`max`; a slider when `max > min` |
 | `"color"` | integer `0xRRGGBB` | a colour picker |
-| `"string"` | string | a text field (up to 4096 characters are read back) |
+| `"string"` | string | a text field (up to 4096 characters) |
 | `"choice"` | integer, **1-based** | `choices = { "A", "B" }`, a drop-down |
 
 - `d3hud.get(key)` and `d3hud.set(key, value)` raise an error for a key the plugin has not declared.
@@ -363,18 +373,27 @@ plugins should use them instead of their own helpers.
 | `draw.bar(x0, y0, w, h, fraction, rgb)` | a bar: black border, dark back, `rgb` as fill |
 | `draw.tag(x, y, text, rgb, scale [, opts])` | a label box: border in `rgb`, translucent fill of the same colour, black or white text chosen by `draw.contrast`. `opts.alpha` (fill 0..255, default `draw.TAG_FILL`), `opts.padding`, `opts.text` forces the text colour. Returns width, height |
 | `draw.tags(x, y, items, scale, maxw [, opts])` | a row of tags, `items = { {text=, color=}, ... }`; what does not fit into `maxw` is left out; `opts.anchor = "center"`, `opts.gap` |
+| `draw.tag_rows(x, y, items, scale, maxw [, opts])` | the same tags, but what does not fit goes on in further rows below; returns the width of the widest row and the height of all of them |
 | `draw.tag_size(text, scale [, opts])` | width, height and padding of a tag |
 | `draw.shadowed(x, y, argb, text, scale)` | text with a black drop shadow |
 | `draw.fit(text, maxw, scale)` | text cut with `..` to fit |
 | `draw.contrast(rgb, alpha)`, `draw.luminance(rgb)`, `draw.argb(rgb, alpha)` | colour helpers |
+| `draw.line_height(scale)` | the height of one line of text |
+| `draw.inventory_shown(key)` | true while the plugin's bool setting `key` is on and the inventory is open (for a box that belongs next to the inventory) |
 | `draw.WHITE`, `draw.BLACK`, `draw.PANEL`, `draw.TAG_FILL` | constants (`PANEL` is the dark box behind a list) |
 
 **`fmt`**: `fmt.hms(seconds)` ("1:02:05"), `fmt.big(n)` (1234567 gives "1.23M"), `fmt.dur(seconds)` (3.14 gives "3.1s", 75 gives
-"1:15"), `fmt.pct(0.43)` ("43%"), `fmt.pretty("x1_Fallen_Champion")` ("Fallen Champion").
+"1:15"), `fmt.pct(0.43)` ("43%"), `fmt.pretty("x1_Fallen_Champion")` ("Fallen Champion"), `fmt.grouped(1234567)` ("1,234,567": the
+exact number), `fmt.clock(75.4)` ("1:15": a clock, rounded to the second), `fmt.trim(text)`, and `fmt.split_list(text [, {sep, lower,
+unique}])` for a list the user typed into a setting (`"a, b ,,c"` gives `{"a", "b", "c"}`: trimmed, empty entries left out).
 
 **`store`**: `store.pack_list(list [, sep])`, `store.unpack_list(text [, sep])`, `store.pack_map(map [, {sep, format}])`,
 `store.unpack_map(text [, {sep, number}])`. For packing a small table into the text of a hidden string setting; names must not
 contain the separator or `=`.
+
+**`paragon`**: `local gained = paragon.counter()`, then `local total = gained(d3hud.player())` in every `snapshot` event: the paragon
+experience gained since the first call, over level-ups too (the game only tells the level and what is missing for the next one).
+It runs up to a second late, because a reading only counts when the next ones agree with it.
 
 ## The C host API
 
@@ -416,13 +435,15 @@ friendlier names.
 | 2 | `d3hud.effects()`, `frame().effect_count` |
 | 3 | `d3hud.box{}`: movable boxes with a host-drawn fill and border |
 | 4 | `d3hud.image()`, `d3hud.draw_image()` |
-| 5 | actor kind `ground_effect` (`d3hud.kind.ground_effect`): the circles the Oculus Ring and the Altar of Rites leave on the ground, and the areas elite affixes leave (the `name` says which) |
+| 5 | actor kind `ground_effect` (`d3hud.kind.ground_effect`): the circles the Oculus Ring and the Altar of Rites leave on the ground, and the areas elite affixes leave (the `name` says which). Since then also the corpses a Necromancer can use (`P6_Necro_Corpse_Flesh`) |
 | 6 | `d3hud.wallet()`: gold, blood shards and crafting materials |
 | 7 | `d3hud.player()`, `d3hud.skills()`, `d3hud.health()`, `frame().skill_count` |
 | 8 | `item.stack` |
 | 9 | `player().deaths` |
 | 10 | `d3hud.passives()`, `frame().passive_count` |
 | 11 | `actor.display_name` |
+| 12 | `actor.illusion` (flag 32): copies of monsters |
+| 13 | `d3hud.cube()`: the powers active in Kanai's Cube |
 
 Changing the interface means: the new entry in `HostApi.h` (at the end, a new version number), its implementation in
 `src/overlay/PluginHost.cpp`, the Lua binding in `src/plugins/LuaPlugin.cpp` (registered only when the host has the function), a

@@ -33,6 +33,8 @@ enum class MonsterQuality : uint32_t {
 // gems and consumables; two pointers at +0x180/+0x188 are set only on those items).
 struct AcdItemRecord {
     uint32_t acd = 0;
+    uint32_t annId = 0;         // +0x88 (TurboHUD's AnnId): what the Armory loadouts refer to
+    uint32_t parentAcd = 0;     // +0x120: the item this one is socketed into (gems, location 20); measured live
     uint32_t sno = 0;
     uint32_t gbid = 0;
     uint32_t attribGroup = 0;   // +0x130: fast attribute group id (see AttribTable)

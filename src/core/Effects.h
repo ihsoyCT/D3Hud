@@ -36,6 +36,17 @@ struct AttribEntry {
     uint32_t value;
 };
 
+// Copies of an Illusionist monster (and its pack) carry the attribute Power_Buff_0_Visual_Effect_E (865) with the
+// power Generic_MonsterAffixIllusionistCast (264185) as modifier; the originals never do. Measured in
+// dumps/elites_*.tsv (analysis/ENGINE_MINING.md): all 22 copies had it, no other monster.
+constexpr uint32_t kAttrPowerBuffVisualEffect = 865;
+constexpr uint32_t kPowerIllusionistCast = 264185;
+inline bool HasIllusionMarker(const std::vector<AttribEntry>& entries) {
+    for (const AttribEntry& e : entries)
+        if (e.index == kAttrPowerBuffVisualEffect && e.modifier == kPowerIllusionistCast) return true;
+    return false;
+}
+
 // The live effects among `attrs`, ordered by power then slot (buffs first, then cooldowns); at most
 // kMaxEffects. A buff counts while its stack count is above 0 and its end tick is set. Icon slots of one power
 // with identical start and end ticks are one effect (the first slot is kept).
@@ -72,7 +83,8 @@ public:
     [[nodiscard]] int32_t Tick(double nowMs) const;
 
 private:
-    std::unordered_map<uint64_t, int32_t> lastStart_;  // (kind, power, slot) -> start tick at the previous poll
+    std::unordered_map<uint64_t, int32_t> lastStart_;  // (kind, power, slot) -> start tick when effects were last listed
+    double listedMs_ = 0;                              // when that was
     bool valid_ = false;
     double anchorMs_ = 0;
     double anchorTick_ = 0;

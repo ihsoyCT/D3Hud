@@ -89,6 +89,22 @@ public:
         Push(std::move(e));
     }
 
+    // Text field (one line: line breaks become spaces on save), at most `maxLen` characters.
+    void AddString(std::string key, std::string& field, size_t maxLen = 512) {
+        Entry e;
+        e.key = std::move(key);
+        e.parse = [&field, maxLen](std::string_view s) {
+            field.assign(s.substr(0, maxLen));
+            return true;
+        };
+        e.format = [&field] {
+            std::string t = field;
+            std::replace_if(t.begin(), t.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+            return t;
+        };
+        Push(std::move(e));
+    }
+
     // An older spelling of `key` that Load still accepts; Save writes only the current one.
     void Alias(std::string oldKey, const std::string& key) {
         if (const auto it = index_.find(key); it != index_.end()) index_[std::move(oldKey)] = it->second;
@@ -123,13 +139,32 @@ public:
         return out;
     }
 
+    // The keys of a settings text, in its order: for tables whose keys depend on what the file mentions.
+    [[nodiscard]] static std::vector<std::string> KeysOf(std::string_view text) {
+        std::vector<std::string> keys;
+        while (!text.empty()) {
+            const size_t nl = text.find('\n');
+            const std::string_view line = Trim(text.substr(0, nl));
+            text = nl == std::string_view::npos ? std::string_view{} : text.substr(nl + 1);
+            const size_t eq = line.find('=');
+            if (!line.empty() && line.front() != '#' && eq != std::string_view::npos) keys.emplace_back(Trim(line.substr(0, eq)));
+        }
+        return keys;
+    }
+
     // False when the file cannot be opened / written.
-    [[nodiscard]] bool Load(const std::filesystem::path& path) const {
+    [[nodiscard]] static bool ReadFile(const std::filesystem::path& path, std::string& text) {
         File f = OpenFile(path, L"rb");
         if (f == nullptr) return false;
-        std::string text;
+        text.clear();
         char buf[4096];
         for (size_t n; (n = fread(buf, 1, sizeof(buf), f)) > 0;) text.append(buf, n);
+        return true;
+    }
+
+    [[nodiscard]] bool Load(const std::filesystem::path& path) const {
+        std::string text;
+        if (!ReadFile(path, text)) return false;
         (void)LoadText(text);  // the count only matters to tests
         return true;
     }

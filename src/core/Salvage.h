@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 #include "Snapshot.h"
 
@@ -38,11 +39,17 @@ struct SalvageRules {
     // equipped piece (a possible upgrade); everything else outside the safe
     // area goes. Non-ancient dupes of worn gear are NOT protected.
     bool protectEquippedAncients = true;
+    // Never salvage an item that is in one of the character's Armory loadouts (ItemSnapshot::armory). The reader finds
+    // the loadouts by shape; when it has not (yet), nothing is marked, so this cannot protect what it cannot see.
+    bool protectArmory = true;
     // Which rarities may be salvaged: bit per ItemRarity (Common..Set). Default: all.
     uint32_t rarityMask = 0x1F;
-    bool keepAncient = false;  // never salvage an ancient (or primal) item
-    bool keepPrimal = false;   // never salvage a primal item
+    bool keepAncient = false;  // never salvage an ancient (or primal) item, worn or not
+    bool keepPrimal = true;    // never salvage a primal item: too rare to lose to a setting nobody looked at
     uint32_t neverFamilies = 0;  // bit per GearFamily: item types that are never salvaged
+    // Items that are never salvaged, by name: entries separated by ';', each matched as a case-insensitive part of the
+    // item's display name ("puzzle ring" keeps every Puzzle Ring). For single items the families cannot tell apart.
+    std::string neverNames;
     // run safety (used by the runner, not by IsSalvageCandidate)
     int maxPerRun = 0;       // stop after this many items; 0 = no limit
     int extraDelayMs = 0;    // added to every wait between clicks
@@ -96,6 +103,28 @@ inline bool IsGearType(const char* type) {
     return false;
 }
 
+// True when `name` contains one of the ';'-separated entries of `list` (case-insensitive, entries trimmed, empty ones
+// ignored). An item without a name never matches: unknown items are protected by the rules above, not by this list.
+inline bool NameInList(const std::string& list, const char* name) {
+    if (name == nullptr || name[0] == '\0' || list.empty()) return false;
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string hay = lower(name);
+    size_t from = 0;
+    while (from <= list.size()) {
+        size_t end = list.find(';', from);
+        if (end == std::string::npos) end = list.size();
+        size_t b = from, e = end;
+        while (b < e && isspace(static_cast<unsigned char>(list[b]))) ++b;
+        while (e > b && isspace(static_cast<unsigned char>(list[e - 1]))) --e;
+        if (e > b && hay.find(lower(list.substr(b, e - b))) != std::string::npos) return true;
+        from = end + 1;
+    }
+    return false;
+}
+
 inline bool InSafeArea(const SafeArea& safe, const ItemSnapshot& it) {
     for (int k = 0; k < (it.height > 0 ? it.height : 1); ++k)
         if (safe.Has(it.gridX, it.gridY + k)) return true;
@@ -116,19 +145,62 @@ inline bool IsEquippedUpgrade(const ItemSnapshot& it, const ItemSnapshot* items,
     return false;
 }
 
+// Why an item is left alone; None = it may be salvaged.
+enum class KeepReason : uint8_t {
+    None = 0, NotInBackpack, NotRead, NotGear, SafeArea, NeverType, NeverName, Quality, Primal, Ancient, Equipped, Armory
+};
+inline const char* KeepReasonText(KeepReason r) {
+    switch (r) {
+        case KeepReason::None:          return "salvage";
+        case KeepReason::NotInBackpack: return "-";
+        case KeepReason::NotRead:       return "not read yet";
+        case KeepReason::NotGear:       return "not gear";
+        case KeepReason::SafeArea:      return "safe area";
+        case KeepReason::NeverType:     return "kept type";
+        case KeepReason::NeverName:     return "kept name";
+        case KeepReason::Quality:       return "kept quality";
+        case KeepReason::Primal:        return "primal";
+        case KeepReason::Ancient:       return "ancient";
+        case KeepReason::Equipped:      return "like equipped";
+        case KeepReason::Armory:        return "Armory";
+    }
+    return "?";
+}
+
+// Items the user has put out of reach, whatever would destroy them (the anvil or Kanai's Cube): in the safe area, or of a
+// type or name on the "never" lists. Also everything that is not known to be a piece of gear.
+inline KeepReason OffLimits(const ItemSnapshot& it, const SafeArea& safe, const SalvageRules& rules) {
+    if (!IsGearType(it.typeName)) return KeepReason::NotGear;
+    if (InSafeArea(safe, it)) return KeepReason::SafeArea;
+    if ((rules.neverFamilies >> GearFamily(it.typeName)) & 1) return KeepReason::NeverType;
+    return NameInList(rules.neverNames, it.name) ? KeepReason::NeverName : KeepReason::None;
+}
+inline bool IsOffLimits(const ItemSnapshot& it, const SafeArea& safe, const SalvageRules& rules) {
+    return OffLimits(it, safe, rules) != KeepReason::None;
+}
+
+inline KeepReason WhyKept(const ItemSnapshot& it, const SafeArea& safe, const SalvageRules& rules,
+                          const ItemSnapshot* items, uint16_t itemCount) {
+    if (it.location != kItemLocationBackpack) return KeepReason::NotInBackpack;
+    if (it.rarity == ItemRarity::Unknown) return KeepReason::NotRead;  // never destroy the unknown
+    if (it.bonus) return KeepReason::NotGear;
+    if (const KeepReason r = OffLimits(it, safe, rules); r != KeepReason::None) return r;
+    const int rarity = static_cast<int>(it.rarity);
+    if (rarity < 0 || rarity > 4 || ((rules.rarityMask >> rarity) & 1) == 0) return KeepReason::Quality;
+    if (rules.keepPrimal && it.primal) return KeepReason::Primal;
+    if (rules.keepAncient && (it.ancient || it.primal)) return KeepReason::Ancient;
+    if (rules.protectEquippedAncients && IsEquippedUpgrade(it, items, itemCount)) return KeepReason::Equipped;
+    if (rules.protectArmory && it.armory) return KeepReason::Armory;
+    return KeepReason::None;  // identified or not: type and ancient rank are revealed
+}
 inline bool IsSalvageCandidate(const ItemSnapshot& it, const SafeArea& safe, const SalvageRules& rules,
                                const ItemSnapshot* items, uint16_t itemCount) {
-    if (it.location != kItemLocationBackpack) return false;
-    if (it.rarity == ItemRarity::Unknown || it.bonus) return false;  // never destroy the unknown
-    if (!IsGearType(it.typeName)) return false;
-    if (InSafeArea(safe, it)) return false;
-    const int rarity = static_cast<int>(it.rarity);
-    if (rarity < 0 || rarity > 4 || ((rules.rarityMask >> rarity) & 1) == 0) return false;
-    if (rules.keepPrimal && it.primal) return false;
-    if (rules.keepAncient && (it.ancient || it.primal)) return false;
-    if ((rules.neverFamilies >> GearFamily(it.typeName)) & 1) return false;
-    if (rules.protectEquippedAncients && IsEquippedUpgrade(it, items, itemCount)) return false;
-    return true;  // identified or not: type and ancient rank are revealed
+    return WhyKept(it, safe, rules, items, itemCount) == KeepReason::None;
+}
+// The same for plugins and lists: a salvage run would destroy it, a rule keeps it, or there is nothing to say about it.
+inline SalvageVerdict VerdictOf(KeepReason r) {
+    if (r == KeepReason::None) return SalvageVerdict::Junk;
+    return r == KeepReason::NotInBackpack || r == KeepReason::NotRead ? SalvageVerdict::Unknown : SalvageVerdict::Keep;
 }
 
 // The game's "salvage all blue / yellow" buttons destroy EVERY item of that quality in the backpack,

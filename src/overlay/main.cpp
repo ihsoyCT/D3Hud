@@ -25,7 +25,9 @@
 #include "SceneGen.h"
 #include "Paths.h"
 #include "ReaderProcess.h"
+#include "CubeRunner.h"
 #include "SalvageRunner.h"
+#include "Win32GameInput.h"
 #include "SharedRing.h"
 #include "SnapshotInterp.h"
 
@@ -50,7 +52,7 @@ static unsigned g_pluginToggleMask = 0;  // plugin panel hotkeys pressed since t
 static unsigned g_panelToggleMask = 0;   // panel hotkeys pressed since the last frame
 static bool g_hotButton = false;  // click-through lifted only while the cursor is over the salvage button
 static bool g_showPanels = true;
-static int g_mapOrientation = 0;  // see OrientForMap; F7 cycles
+static int g_mapOrientation = 0;  // see OrientForMap
 static bool g_useDComp = true;
 
 static ID3D11Device* g_device = nullptr;
@@ -154,18 +156,25 @@ static void SetClickThrough(HWND hwnd, bool on) {
 
 // (Re)register the global hotkeys: id = 1 + action, vk 0 = unbound.
 constexpr int kPluginHotkeyBase = 100;  // ids of the plugin panels' hotkeys: base + panel index
-static void RegisterHotkeys(const uint8_t* vks, const std::vector<uint8_t>& pluginVks) {
+// Returns false when a key could not be registered (another program, or an overlay that is still closing, holds it).
+static bool RegisterHotkeys(const uint8_t* vks, const std::vector<uint8_t>& pluginVks) {
+    bool allOk = true;
     for (int i = 0; i < MinimapLayout::kHotkeyCount; ++i) {
         UnregisterHotKey(g_hwnd, i + 1);
-        if (vks[i] != 0 && !RegisterHotKey(g_hwnd, i + 1, 0, vks[i]))
+        if (vks[i] != 0 && !RegisterHotKey(g_hwnd, i + 1, 0, vks[i])) {
             std::print(stderr, "warning: hotkey {} (vk {}) register failed\n", i, vks[i]);
+            allOk = false;
+        }
     }
     for (int i = 0; i < HudRenderer::kMaxPluginHotkeys; ++i) {
         UnregisterHotKey(g_hwnd, kPluginHotkeyBase + i);
         if (static_cast<size_t>(i) < pluginVks.size() && pluginVks[i] != 0 &&
-            !RegisterHotKey(g_hwnd, kPluginHotkeyBase + i, 0, pluginVks[i]))
+            !RegisterHotKey(g_hwnd, kPluginHotkeyBase + i, 0, pluginVks[i])) {
             std::print(stderr, "warning: plugin panel hotkey {} (vk {}) register failed\n", i, pluginVks[i]);
+            allOk = false;
+        }
     }
+    return allOk;
 }
 
 // ---------------------------------------------------------------------------
@@ -179,7 +188,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g_hotkeysSuspended) return 0;
             // ids are 1 + MinimapLayout::HotkeyAction; the keys are user-configurable
             if (wp >= kPluginHotkeyBase) g_pluginToggleMask |= 1u << (wp - kPluginHotkeyBase);
-            else if (wp >= 5) g_panelToggleMask |= 1u << (wp - 5);
+            else if (wp >= 4) g_panelToggleMask |= 1u << (wp - 4);
             switch (static_cast<int>(wp)) {
                 case 1:  // click-through (default F8)
                     g_hotButton = false;
@@ -190,9 +199,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 case 3:  // quit (default END)
                     g_running = false;
-                    break;
-                case 4:  // cycle map orientation (default F7)
-                    g_mapOrientation = (g_mapOrientation + 1) % kMapOrientations;
                     break;
             }
             return 0;
@@ -309,7 +315,7 @@ int main(int argc, char** argv) {
                    "  --live / --start-reader     explicit live mode (default already)\n"
                    "  --colorkey                  color-key fallback instead of DirectComposition\n"
                    "  --selftest <frames>         run N frames and exit\n"
-                   "Hotkeys (rebindable in Settings): F7 map orientation, F8 click-through, F9 panels, END quit\n");
+                   "Hotkeys (rebindable in Settings): F8 click-through, F9 panels, END quit\n");
             return 0;
         }
     }
@@ -397,7 +403,7 @@ int main(int argc, char** argv) {
         // no fallback: the ring appears whenever a reader starts (Info panel
         // button or by hand); the main loop keeps trying to open it
         sourceName = "live";
-        g_mapOrientation = 2;  // "rotate -135": confirmed in-game (F7 to adjust)
+        g_mapOrientation = 2;  // "rotate -135": confirmed in-game
     }
     if (!live && replayPath) {
         if (replay.Open(replayPath)) {
@@ -433,13 +439,17 @@ int main(int argc, char** argv) {
     opts.showPanels = g_showPanels;
     ReaderProcess reader;  // Info panel "Start reader" (live mode); ends with the overlay
     ReaderStatus readerStatus;
-    SalvageRunner salvageRunner;  // auto salvage (live mode): real clicks into the game
+    Win32GameInput gameInput;  // the real mouse, for the two runners only
+    SalvageRunner salvageRunner(gameInput);  // auto salvage (live mode): real clicks into the game
     SalvageStatus salvageStatus;
+    CubeRunner cubeRunner(gameInput);  // Kanai's Cube: upgrades rares with real clicks into the game
+    CubeStatus cubeStatus;
     bool ringOpen = false;
     ULONGLONG ringTryAt = 0;
     if (live) {
         opts.reader = &readerStatus;
         opts.salvage = &salvageStatus;
+        opts.cube = &cubeStatus;
     }
     // The reader is started once the game window exists, restarted if the game is restarted, and left
     // alone after the user pressed Stop or when it keeps dying right away.
@@ -580,10 +590,20 @@ int main(int argc, char** argv) {
         ImGui::NewFrame();
         opts.showPanels = g_showPanels;
         opts.inputInteractive = !g_clickThrough && !g_hotButton;
-        opts.mouseLive = !g_clickThrough;
+        opts.mouseLive = !g_clickThrough || g_hotButton;
         opts.mapOrientation = g_mapOrientation;
         g_hotkeysSuspended = renderer.capturingHotkey() || g_textFocus;
-        if (renderer.TakeHotkeysDirty()) RegisterHotkeys(renderer.hotkeys(), renderer.PluginPanelHotkeys());
+        {
+            // A key that could not be registered (the previous overlay was still closing, say) is tried again every
+            // few seconds, so the overlay does not stay without hotkeys for the rest of the session.
+            static bool hotkeysFailed = false;
+            static ULONGLONG hotkeysRetryAt = 0;
+            const ULONGLONG nowTick = GetTickCount64();
+            if (renderer.TakeHotkeysDirty() || (hotkeysFailed && nowTick >= hotkeysRetryAt)) {
+                hotkeysFailed = !RegisterHotkeys(renderer.hotkeys(), renderer.PluginPanelHotkeys());
+                hotkeysRetryAt = nowTick + 3000;
+            }
+        }
         opts.hotCount = 0;  // refilled by Draw
         opts.panelToggleMask = g_panelToggleMask;
         g_panelToggleMask = 0;
@@ -627,6 +647,10 @@ int main(int argc, char** argv) {
             salvageRunner.Tick(snap, renderer.safeArea(), renderer.salvageRules());
             salvageStatus.running = salvageRunner.Active();
             salvageStatus.status = salvageRunner.status().c_str();
+            cubeRunner.Tick(snap, {renderer.cubeRules(), renderer.safeArea(), renderer.salvageRules()});
+            cubeStatus.running = cubeRunner.Active();
+            cubeStatus.status = cubeRunner.status().c_str();
+            cubeStatus.rejected = &cubeRunner.rejected();
         }
         plugins.OnFrame(snap, ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
         renderer.Draw(snap, opts, fpsSmooth, sourceName);
@@ -657,21 +681,35 @@ int main(int argc, char** argv) {
             // clicks must reach the game: back to click-through first
             g_hotButton = false;
             if (!g_clickThrough) SetClickThrough(g_hwnd, true);
-            salvageRunner.Start(g_hwnd, g_targetHwnd);
+            gameInput.SetWindows(g_hwnd, g_targetHwnd);
+            salvageRunner.Start();
         }
         salvageStatus.startClicked = salvageStatus.stopClicked = false;
+        if (cubeStatus.stopClicked) cubeRunner.Stop("stopped by user");
+        if (cubeStatus.startClicked) {
+            g_hotButton = false;  // clicks must reach the game: back to click-through first
+            if (!g_clickThrough) SetClickThrough(g_hwnd, true);
+            gameInput.SetWindows(g_hwnd, g_targetHwnd);
+            cubeRunner.Start();
+        }
+        cubeStatus.startClicked = cubeStatus.stopClicked = false;
         {
-            // the anvil's salvage button works without F8: the overlay takes input only
-            // while the cursor is over it, and goes back to click-through right after
+            // panels, the dock and the anvil's salvage button work without F8: the overlay takes
+            // input only while the cursor is over one of them, and goes back to click-through right after
             bool inBtn = false;
+            const int keyVk = renderer.InteractVk();
+            const bool keyHeld = keyVk == 0 || (GetAsyncKeyState(keyVk) & 0x8000) != 0;
             for (int i = 0; i < opts.hotCount; ++i) {
                 const HudOptions::HotRect& h = opts.hot[i];
+                if (h.needsKey && !keyHeld) continue;
                 inBtn |= opts.cursorX >= h.x0 && opts.cursorX <= h.x1 && opts.cursorY >= h.y0 && opts.cursorY <= h.y1;
             }
-            if (inBtn && g_clickThrough && !salvageRunner.Active()) {
+            // a drag or resize that outruns its window keeps the overlay live until the button is released
+            const bool dragging = g_hotButton && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (inBtn && g_clickThrough && !salvageRunner.Active() && !cubeRunner.Active()) {
                 SetClickThrough(g_hwnd, false);
                 g_hotButton = true;
-            } else if (g_hotButton && !inBtn) {
+            } else if (g_hotButton && !inBtn && !dragging) {
                 g_hotButton = false;
                 SetClickThrough(g_hwnd, true);
             }

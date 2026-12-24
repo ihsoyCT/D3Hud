@@ -13,6 +13,14 @@
 
 namespace d3hud {
 
+// case-insensitive
+static bool Contains(const std::string& haystack, const char* needle) {
+    std::string h = haystack, n = needle;
+    std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return h.find(n) != std::string::npos;
+}
+
 bool SnoTable::Load(const std::filesystem::path& path) {
     std::ifstream in(path);
     if (!in) return false;
@@ -56,21 +64,21 @@ bool ItemNameTable::Load(const std::filesystem::path& path) {
         const bool inSet = !setGbid.empty() && strtoul(setGbid.c_str(), nullptr, 10) != 0xFFFFFFFFul;
         const unsigned long h = height.empty() ? 2 : strtoul(height.c_str(), nullptr, 10);
         table_[static_cast<uint32_t>(strtoul(gbid.c_str(), nullptr, 10))] = {
-            name, type, inSet, static_cast<uint8_t>(h == 1 ? 1 : 2)};
+            name, type, inSet, static_cast<uint8_t>(h == 1 ? 1 : 2), inSet || Contains(code, "unique"), code};
     }
     return !table_.empty();
+}
+
+std::unordered_set<uint32_t> ItemNameTable::LegendaryGbids() const {
+    std::unordered_set<uint32_t> out;
+    for (const auto& [gbid, info] : table_)
+        if (info.legendary) out.insert(gbid);
+    return out;
 }
 
 const ItemNameInfo* ItemNameTable::Find(uint32_t gbid) const {
     auto it = table_.find(gbid);
     return it == table_.end() ? nullptr : &it->second;
-}
-
-static bool Contains(const std::string& haystack, const char* needle) {
-    std::string h = haystack, n = needle;
-    std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return h.find(n) != std::string::npos;
 }
 
 bool IsBonusDrop(const std::string& type, const std::string& name) {
@@ -111,6 +119,8 @@ static bool IsMonsterGroundEffect(const std::string& name) {
     return names->count(lower) != 0;
 }
 
+bool IsNecromancerCorpse(const std::string& name) { return name == "P6_Necro_Corpse_Flesh"; }
+
 bool ClassifyActor(const std::string& snoKind, const std::string& name, bool hasAcd, bool dead,
                    ActorKind* out) {
     if (IsMonsterGroundEffect(name)) {
@@ -141,6 +151,10 @@ bool ClassifyActor(const std::string& snoKind, const std::string& name, bool has
         return true;
     }
     if (snoKind == "Gizmo") {
+        if (IsNecromancerCorpse(name)) {
+            *out = ActorKind::GroundEffect;
+            return true;
+        }
         if (Contains(name, "Shrine")) {
             // rift pylons are named x1_LR_Shrine_* ("*_ChainPylon" gizmos are act 3 props)
             *out = Contains(name, "LR_Shrine") ? ActorKind::Pylon : ActorKind::Shrine;

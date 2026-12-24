@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -37,10 +38,11 @@ struct PluginManifest {
 class LuaPlugin {
 public:
     static constexpr int kMaxErrors = 5;                    // then the plugin is disabled
-    static constexpr int kInstructionBudget = 2'000'000;    // per call from the host
+    static constexpr int kInstructionBudget = 2'000'000;    // per call from the host, all coroutines together
     static constexpr size_t kMemoryLimit = 32u << 20;       // bytes of Lua heap
 
-    // Loads and runs main.lua. On failure returns nullptr and says why in `error`.
+    // Loads and runs main.lua. On failure returns nullptr and says why in `error`; the host was then told nothing about
+    // the plugin (see TellHost).
     [[nodiscard]] static std::unique_ptr<LuaPlugin> Load(const std::filesystem::path& dir, const d3h_host& host,
                                                          std::string& error);
     ~LuaPlugin();
@@ -78,8 +80,17 @@ private:
 
     friend struct LuaBinding;  // the d3hud.* functions (LuaPlugin.cpp)
 
-    bool Run(int nargs, int nresults);  // calls the function on the stack under the budget; false = error (already counted)
+    // Calls the function on the stack under the budget. What is pushed for it must not need Lua memory (light values and
+    // registry entries only): an error outside of a protected call ends the program. Returns Lua's status. Calls do not
+    // nest: no function of the host calls back into a plugin (one inside another would start the budget again).
+    int Call(int nargs, int nresults);
+    // The same for a call from the host: its time is measured, an error counted and logged (false).
+    bool Run(int nargs, int nresults);
     void Fail(const std::string& msg);
+    // Registers something with the host (`call`: false = refused). While main.lua runs it is only noted down, and passed
+    // on when main.lua has come to its end without an error: a plugin that fails half way is destroyed, and the host
+    // must hold no pointer into it then.
+    bool TellHost(std::string what, std::function<bool()> call);
     void OnEvent(const d3h_event& ev);
     void DrawPage(PageCtx& page, const d3h_ui& ui);
     void DrawBox(PageCtx& box, d3h_vec2 origin, d3h_vec2* size);
@@ -92,6 +103,7 @@ private:
     std::unique_ptr<LuaHeap> heap_;
     PluginManifest manifest_;
     int errors_ = 0;
+    int spent_ = 0;  // instructions used up by the present call
     bool enabled_ = true;
     Timing timing_;
     double accumUs_ = 0;  // the frame in progress
@@ -109,6 +121,8 @@ private:
     std::map<std::string, int> settingTypes_;  // key -> d3h_setting_type, for d3hud.get
     std::vector<int> subscribed_;
     std::vector<std::unique_ptr<PageCtx>> pages_;
+    bool loaded_ = false;  // main.lua has run
+    std::vector<std::pair<std::string, std::function<bool()>>> waiting_;  // until then: see TellHost
 };
 
 }  // namespace d3hud

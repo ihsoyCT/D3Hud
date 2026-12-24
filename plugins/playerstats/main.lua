@@ -1,6 +1,6 @@
 -- Player stats: a test view of what the reader publishes about the character (d3hud.player), its equipped skills
--- (d3hud.skills) and how well the reader sees the game (d3hud.health). Paragon experience per hour is counted from the
--- paragon experience still missing for the next level, which falls while you play and jumps up when you level up.
+-- (d3hud.skills) and how well the reader sees the game (d3hud.health). Paragon experience per hour is counted all the time,
+-- whether the panel is open or not (see plugins/lib/paragon.lua).
 
 local fmt = d3hud.require("fmt")
 
@@ -10,17 +10,15 @@ if not d3hud.player then
 end
 
 local RUNES = { [0] = "-", "A", "B", "C", "D", "E" }
-local start = nil  -- { clock, paragon, xp }: the first reading
-local last_xp, gained = nil, 0  -- xp gained so far, adding up the drops of the counter
+local gained = d3hud.require("paragon").counter()
+local total = 0    -- paragon experience since the plugin started
+local from = nil   -- { time, total }: where the figures of the panel begin
 
-local function track(p)
-    local xp = p.paragon_xp_to_next
-    if not start then start = { time = d3hud.frame().time_ms, paragon = p.paragon } end
-    if last_xp and xp < last_xp then gained = gained + (last_xp - xp) end
-    last_xp = xp
-    return gained
-end
-
+d3hud.on("snapshot", function()
+    local p = d3hud.player()
+    total = gained(p)
+    if p and not from then from = { time = d3hud.frame().time_ms, total = total } end
+end)
 
 d3hud.panel{
     id = "playerstats", title = "Player", width = 360, height = 520,
@@ -57,16 +55,19 @@ d3hud.panel{
         ui.text(string.format("Rifts: highest solo %d, highest unlocked %d, last started %d", p.highest_solo_rift,
             p.highest_unlocked_rift, p.last_rift_level))
         ui.separator_text("Experience")
-        local g = track(p)
-        local hours = (d3hud.frame().time_ms - start.time) / 3600000
         ui.text(string.format("Paragon xp missing for the next level: %s", fmt.big(p.paragon_xp_to_next)))
-        ui.text(string.format("gained since the plugin started: %s  (%s per hour)", fmt.big(g), hours > 0.0005 and fmt.big(g / hours) or "-"))
+        if from then
+            local g = total - from.total
+            local seconds = (d3hud.frame().time_ms - from.time) / 1000
+            ui.text(string.format("gained in %s: %s  (%s per hour)", fmt.hms(seconds), fmt.big(g),
+                seconds >= 2 and fmt.big(g / seconds * 3600) or "-"))
+        end
         if p.xp_to_next > 0 then ui.text(string.format("Normal xp missing: %s", fmt.big(p.xp_to_next))) end
         ui.separator_text("Skills")
         for _, s in ipairs(d3hud.skills()) do
             local cd = s.on_cooldown and string.format("  cooldown %.1f / %.1f s", s.cooldown_remaining, s.cooldown_duration) or ""
             ui.text(string.format("%s%s %s%s", s.passive and "[P] " or "", s.name, s.passive and "" or ("(rune " .. RUNES[s.rune] .. ")"), cd))
         end
-        if ui.button("count the experience from now") then start = nil; last_xp = nil; gained = 0 end
+        if ui.button("count the experience from now") then from = nil end
     end,
 }

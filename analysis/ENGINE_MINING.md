@@ -430,6 +430,14 @@ holds the radii. TurboHUD finds the Oculus differently: a `Generic_Proxy` monste
 for the Oculus Ring power is 1, radius 10, counted down from 7 (we measured 7.4 s on the dome effect, and the user measured about 9.5).
 Not checked in game yet: that these 13 actors really show up near the player and that the radii fit.
 
+**Corpses a Necromancer can use (seen live 2026-12-24 with `--nearby` and `--nearby-attrs Necro_Corpse`)**: not the dead monsters
+but an actor of their own, `Gizmo` `P6_Necro_Corpse_Flesh` (454066), one per corpse. While the user was using corpses the actors
+simply went from the list: no spent state or charge count was seen on one that stayed, so an actor in the list is a corpse that can be
+used. Attributes: 1461 holds 488566..488632, one value per kind of monster, probably `Necromancer_Corpse_Source_Monster_SNO`
+(tsv 1455, so + 6 here; not confirmed: the ids are not in the actor table, they may be Monster SNOs);
+no owner attribute was there in a solo game, so whether another player's corpses can be told apart is not known. The
+actor's state is 5 near the player; far away (from about 60 units) it was 4, 1 or 0, with the attributes unchanged.
+
 ## Gold, blood shards and crafting materials (the wallet; found live 2026-10-31)
 
 Not attributes of the player and not item records (`--stacks` lists every placed item: gems in the backpack carry their stack in
@@ -437,16 +445,22 @@ attribute `ItemStackQuantityLo`/`Hi`, live indices 401/400 = the tsv's 396/395 +
 of the game's material panel sit together in one table, found by searching the heap for the panel's numbers with `--find-values`
 (`7338,9174,6797,11404,494,195` found exactly one place):
 
-- 24-byte records, record k = currency id k: `+0x00 u64 amount, +0x08 u64 0, +0x10 u32 id, +0x14 u32 0`.
-- id 1 gold (3,219,835,433 = 0xBFEACA29, above 2^31), id 2 blood shards, id 3 not used here, ids 4..13 Reusable Parts, Arcane Dust,
+- 22 records of 24 bytes, record k = currency id k (0..21): `+0x00 u64 id, +0x08 u64 amount, +0x10 u64 0`. (Read as "amount first,
+  ids from 1" until 2026-12-23, 8 bytes too late: that is why the last id seemed not to be filled.)
+- id 0 gold (3,219,835,433 = 0xBFEACA29, above 2^31), 1 blood shards, 2 not used here, 3..12 Reusable Parts, Arcane Dust,
   Veiled Crystal, Death's Breath, Forgotten Soul, Khanduran Rune, Caldeum Nightshade, Arreat War Tapestry, Corrupted Angel Flesh,
-  Westmarch Holy Water (the panel's order, all matched the screenshot). Ids 14..16 hold 1 and 17..20 hold 0; the user's Hellfire materials read 0, 1, 1, 1 (Leoric's Regret, Vial, Idol, Heart), so 14..16 are taken as Vial, Idol, Heart (all 1: their order is a guess) and 17 as Leoric's Regret; 18..20 are unknown. Id 21 holds 54 = the Greater Rift Keystones (the user had 54), and
-  Primordial Ashes (195) is the record after it; that last record's id word is not filled (a different allocation follows), so the
-  ashes are read by position. The Hellfire materials were not identified (Leoric's Regret showed 0).
+  Westmarch Holy Water (the panel's order, all matched the screenshot). The user's Hellfire materials read 0, 1, 1, 1 (Leoric's
+  Regret, Vial, Idol, Heart), and ids 13..15 hold 1, 16..19 hold 0: so 13..15 are taken as Vial, Idol, Heart (all 1: their order
+  is a guess) and 16 as Leoric's Regret (a guess); 17..19 are unknown. 20 Greater Rift Keystones (54, as in the game),
+  21 Primordial Ashes (195).
 - The game keeps one such table per player slot, eight evenly spaced (0xE7F0 apart); only ours holds numbers. `WalletTable` keeps all
-  hits and uses the first table that holds anything.
-- Found by shape (the ids of the first twelve records are 1, 2, 3, ... with zero filler words, `LooksLikeWallet`), one heap pass in a
-  background thread, repeated (at most every 8 s) when a read fails the shape check. Published as `WorldSnapshot::wallet`
+  hits and uses the first table that holds anything. A new character (seen live 2026-12-23, level 1) has eight empty tables: all zero
+  is then the right answer.
+- Found by shape (`LooksLikeWallet`): all 22 ids in their place, every third word zero, every amount but gold within 32 bits. Checking
+  only the first twelve records is not enough: the game also has a list of 20 heap addresses in 24-byte records that are numbered the
+  same way. With the new character it was the only "table" that held something, and every material read 4294967295 (an address
+  cut to 32 bits). One heap pass in a background thread, repeated (at most every 8 s) when a read fails the shape check. Published as
+  `WorldSnapshot::wallet`
   (snapshot version 14) and to plugins as `d3hud.wallet()` (API 6). Probes: `--wallet`, `--stacks`, `--find-values a,b,c`.
 
 ## Player stats and skills (the player's attribute map; measured live 2026-11-01, Demon Hunter level 70)
@@ -517,3 +531,99 @@ The GBID is the same hash as for items (`h = h * 33 + lower(c)` over the key): `
 `RareGeneric*` key and looking for the values in a rare's dumped record. `ActorSnapshot::rarePrefix/rareSuffix` carry them,
 `analysis/rare_names.tsv` (139 parts) maps them to text, `d3hud.actors()` gives `display_name` and `type_name`. Champions have no such name.
 
+## Recording elites (`--elites-log`)
+
+`D3Hud.Reader.exe --attach "Diablo III64.exe" --elites-log --seconds 300` (also `--radius R`, default 60 world units;
+`--interval S`, default 1; `--elites-all` for every monster) writes `dumps/elites_<time>.tsv`: per second and per monster
+whose ACD quality is not normal (champions, rares, minions, bosses): slot, acd id, SNO, name, quality, dead flag, position,
+the attribute group id, hp and max hp, **every attribute** (`index[:modifier]=hex`; names in `attributes.tsv`), and the
+raw ACD and actor records as hex (`=` when unchanged since that monster's previous row). Purpose: find what separates a
+copy (Illusionist clone, Mirror Image) from the real monster. Candidates to check first: `Summoned_By_ACDID` (526),
+`Spawned_by_ACDID` (525), `Summoner_ID` (527), `Champion_Clone_Next_Tick` (566), the quality value (3 = minion), and
+fields of the ACD record that hold another acd id. Findings go below.
+
+### Illusions and other copies (measured 2026-11-03)
+
+Recording of a champion/rare pack with the Illusionist affix (Borgoz, `SoulRipper_B`, 5 originals + 4 waves of 4 copies):
+- The copies have **`Power_Buff_0_Visual_Effect_E` (865) with modifier 264185** (`Generic_MonsterAffixIllusionistCast`)
+  and `Weapons_Sheathed` (531) with a changing value. All 22 copies had them, no other monster in the recording.
+- The originals have the affix buff itself (865 : 71108 `Generic_MonsterAffixIllusionist`) and `Champion_Clone_Next_Tick` (566);
+  the copies have neither.
+- A copy has about 4-5% of the original's life (3.5e14 against 7.96e15) and is never at full life when first seen; its
+  ACD quality is the same as the original's (rare 2, minion 3), so quality does not tell them apart.
+- `Spawned_by_ACDID` (525), `Summoned_By_ACDID` (526), `Summoner_ID` (527): never present on any monster.
+- Copies vanish with whatever life they had left (several at once when their originals die): a life drop that is no damage.
+
+The reader sets `kActorFlagIllusion` (32) from that marker (once per ACD id, `IsIllusion` in `src/reader/main.cpp`), and for
+actors with `_Clone` in their SNO name (`TerrorDemon_Clone_A`, a guardian's clones, not measured yet). The damage meter ignores
+flagged actors and logs any single-snapshot loss of more than a quarter of an elite's life ("big step" / "big kill").
+
+## Armory loadouts (which items are in a set; found live 2026-11-04)
+
+- **Not an item attribute.** `Item_Was_Touched_By_Armory` (tsv 1465) is not it: across the 12 worn items the attributes
+  1455..1480 are empty, and updating the loadout changed nothing. (1066 = the tsv's `Set_Item_Count` 1061 + 5 is the set-bonus
+  marker, which is a different thing.)
+- **Not plain ids either at first sight.** Scanning for ACD ids or item-type ids (gbid) of the worn items finds only the static
+  item database (hundreds of copies of every gbid). The loadouts refer to the item's **AnnId, ACD record +0x88** - a different field
+  from the ACD id at +0 (TurboHUD: `IPlayerArmorySet.ItemAnnIds`, `ContainsItem(IItem)`; it reads them from the player data block).
+- **Layout (this client)**: a loadout is a table of **14 entries, 0x30 bytes apart**, the first dword of each entry the AnnId
+  (0xFFFFFFFF = empty): head, torso, off hand, main hand, hands, waist, feet, shoulders, legs, bracers, ring, ring, amulet,
+  potion. Sets follow each other **0x318** bytes apart. The game keeps at least two copies of the sets in the heap (one
+  with a different set count), so the reader merges all tables it finds. Items in a loadout can be anywhere (stash, backpack, worn).
+- **How the reader finds them** (`src/reader/ArmoryTable.h`, rules in `src/core/Armory.h`): a background pass over private
+  memory looks for runs where >= 5 entries are AnnIds of items the reader knows (every placed ACD item) and at least three
+  neighbouring entries are known. The second rule was needed because a gem list holds our gems at every second entry. The table
+  addresses are kept; each inventory refresh (1 s) re-reads them and checks the shape, a failed check rescans (at most every 60 s).
+- `--armory-scan` prints every table the reader accepts, entry by entry with the item each AnnId resolves to.
+- Limits: items added to a loadout after the pass only show once the loadout tables are re-read (the addresses stay, so at the
+  next refresh); a character with no loadouts costs one pass per minute. It is display only - nothing in the salvage rules
+  trusts it.
+
+## Socketed gems and Kanai's Cube (research, 2026-11-04; `--cube-scan`)
+
+- **Gems in sockets**: an item ACD record with location code **20** (`InSocket`) is a gem sitting in a piece of gear. The field that
+  names the **parent item is at record +0x120** (its ACD id; all 27 gems of the test character resolved to a real item).
+  TurboHUD reads +0x150 for this in its client; that is not the field in this one. `AcdItemRecord::parentAcd`.
+- **Legendary gem rank**: attribute **1403** (the tsv's `Jewel_Rank` 1398 + 5) on the gem's own attribute group: 142 and 141 on two
+  rings, 53 on an amulet. Ordinary gems have no such attribute. So "rank of the legendary gem in this item" = for each gem with
+  parent == item, `Get(gem.attribGroup, 1403)`.
+- **Horadric Cache labels** need no memory work: act, difficulty and torment come from the SNO name (`Code` contains `A3`, `Torment10`, ...).
+- **"Already cubed" - found (2026-11-04)**: the list is in the heap as **512 dwords of item GBIDs** (not SNOs: the first scans
+  looked for SNOs and found nothing), `0xFFFFFFFF` = empty slot, filled from slot 0 in the order of extraction, **followed by one
+  dword with the number of items** (42 on the test character: 42 entries, then `0x2A`). TurboHUD keeps the same list at +38200 of
+  its player data block. Checked live: the list held Squirt's Necklace and Bindings of the Lesser Gods (both worn by the test
+  character) and 40 more classics; the user's screenshot of a cubed ancient sword's tooltip shows the filled "cubed" diamond (the tooltip draws a filled diamond in front of the legendary power
+  of a cubed item, a plain one otherwise). Shape for discovery: a 512-dword window whose non-empty entries are legendary GBIDs
+  (items_gbid.tsv: "unique" in the code in either case, or a set item; one entry in ten may be unknown to the table) and whose
+  513th dword equals their number; the other windows of legendary GBIDs in memory (item databases) have other values mixed in. Just in front of it sits a second, shorter list (7 entries: the five Conqueror's pieces,
+  The Butcher's Cleaver, Wirt's Leg; count 8) - not identified.
+- **"Can be cubed"** is not in game memory: TurboHUD answers it from a list inside `Turbo.SNO.dll` (`GetKanaiItems`,
+  `CanKanaiCube`), not from the process.
+- **The four active cube powers - found (2026-11-04)**: four dwords of item GBIDs (0xFFFFFFFF = empty slot) **33124 bytes before the
+  first entry of the list** (TurboHUD: +5080 and +38200 of its player data block, which would be 33120 - four bytes less than here).
+  Order = TurboHUD's `CubeSnoItem1..4` = weapon, armor, jewelry, universal; checked by the item types of the test character's cube:
+  In-geom (Sword), The Crudest Boots (Boots), Ring of Royal Grandeur (Ring), empty - all three are also in the extracted list.
+  (A first reading at 33120 shifted the slots by one and looked like boots, ring, empty, empty: the types told them apart.)
+  TurboHUD's block also holds the hero id (+45576), the hero name (+45584) and ten loadouts (+46856, 584 bytes each); these three
+  were not checked in this client (the loadout tables the reader finds are 0x318 apart, so they are a different copy or layout).
+
+## Kanai's Cube dialog: control paths (`--ui transmute|Kanais_Recipes_main`, 2026-11-13, cube closed)
+
+The cube is two dialogs. UI units as in the other tables; the numbers are the closed layout, only the names matter here.
+- `Root.NormalLayer.vendor_dialog_mainPage.transmute_dialog` (the cube itself; visible = open), under `.LayoutRoot`:
+  `grid` (the 3 x 3-ish slot area the items go into), `transmute_button`, `recipe_button`, and the four power slots
+  `Equipped{Weapon,Armor,Jewelry,Universal}Power_Control` / `Empty...Power_Control`.
+- `Root.NormalLayer.Kanais_Recipes_main.LayoutRoot` (the recipe pages): `button_fill_currencies` (Fill), `PageControls.page_next`,
+  `PageControls.page_previous`, `PageControls.page_number` (a text control), `statictext_title`, `button_exit`, and the
+  recipe list under `Container.ScrollBox.Panel` (`recipe_title`, `IngredientList.Augment<N>.recipe_ingredients`).
+- TurboHUD's own automation (LightningMOD "Kanai" plugins and s7o's TurboCube) drives exactly these with real mouse input:
+  right-click the backpack item (moves it into the cube), click Fill, click Transmute, wait, then page_next + page_previous
+  to reset the dialog (the result stays on screen until the page changes). Pages: 2 reforge legendary, 3 upgrade rare,
+  7/8/9 convert materials. It stops on: toggle key, game not foreground, dialog hidden; an item still in the backpack after
+  its transmute was rejected by the game (rare below the level limit) and is skipped.
+- **Which page is shown (measured live 2026-11-13, `--ui-watch ...PageControls.page_number`)**: the text is not readable, but the
+  control's **8 bytes at +0xAA0** change with the page and return to the same value on the same page: page 2 `A87E91F4EADB3E5F`,
+  page 3 `148705FD23A68F7A`, page 4 `46256E26DCDA1439`, page 5 `DCF9A230 5001E1F4` (low dword first in the watch output:
+  +0xAA0 `EADB3E5F` / `23A68F7A` / `DCDA1439` / `5001E1F4`). It is not a hash of the digit (the values do not follow the
+  string hash), so the values of pages 7-9 are unknown: the overlay learns them (the user opens the page once and presses
+  "learn"), and the runner only runs when the current value equals the learned one.

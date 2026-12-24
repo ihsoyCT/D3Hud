@@ -35,6 +35,11 @@ inline std::string Utf8(const std::filesystem::path& p) {
     return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
 
+// The other way round: a file or folder name from UTF-8 text.
+inline std::filesystem::path FromUtf8(const std::string& text) {
+    return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(text.data()), text.size()));
+}
+
 // An open FILE* that is closed when it goes out of scope (also on early returns). Converts to FILE*
 // so it can be passed to fprintf, fgets, std::print...; compare with nullptr to test for failure.
 class File {

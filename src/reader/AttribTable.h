@@ -33,6 +33,7 @@ constexpr uint32_t kAttrAncientRank = 413;       // 1 ancient, 2 primal
 constexpr uint32_t kAttrUnidentified = 414;      // 1 = unidentified (gear and consumables)
 constexpr uint32_t kAttrItemStackQuantityHi = 400;  // stack size of gems and materials: Hi<<32 | Lo (the tsv's 395/396 + 5)
 constexpr uint32_t kAttrItemStackQuantityLo = 401;
+constexpr uint32_t kAttrJewelRank = 1403;        // Jewel_Rank (tsv 1398 + 5): the rank of a legendary gem, on the gem
 constexpr uint32_t kAttrAugmentGemRank = 432;    // CubeEnchantedGemRank: Caldesann's Despair augment
 constexpr uint32_t kAttrHitpointsCur = 115;       // float bits; monsters keep their current life here
 constexpr uint32_t kAttrHitpointsMaxTotal = 124;  // float bits
@@ -45,8 +46,9 @@ inline uint32_t AttribKey(uint32_t index) { return 0xFFFFF000u | index; }
 inline uint32_t AttribBucket(uint32_t key, uint32_t mask) { return (key ^ (key >> 12)) & mask; }
 ItemRarity RarityFromQuality(uint32_t qualityLevel, bool inSet);
 
-// Sweepable attribute-block discovery (see SharedScan.h). Disabled (and Finish
-// leaves the table untouched) when no group ids are given.
+// At most this many blocks are remembered (a game has one or two). The newest come first, so blocks it has freed fall off.
+constexpr size_t kMaxAttribBases = 16;
+
 class AttribTable;
 
 // Sweepable attribute-block discovery (see SharedScan.h). Disabled (and Finish
@@ -75,6 +77,11 @@ public:
     // when no known block holds the group.
     enum class Result { Found, NotFound, Unresolved };
     Result Get(const Process& proc, uint32_t groupId, uint32_t index, uint32_t* value) const;
+
+    // True when a known block holds the group with at least one attribute in it. A block the game has freed can keep the
+    // header of a group while its buckets are empty (or point at memory that is used for something else by now): Get then
+    // answers NotFound for every attribute, although nothing is known about the group.
+    [[nodiscard]] bool HasEntries(const Process& proc, uint32_t groupId) const;
 
     // Every entry of a group (research: buffs and cooldowns carry the power SNO as modifier).
     // Same Found/Unresolved meaning as Get; NotFound when the group header is unreadable.

@@ -6,7 +6,7 @@ synthetic scenes. In-game sessions are short, scripted, and rare.
 ## Layout
 
 - `build/Release/D3Hud.Overlay.exe` — the overlay (all features below)
-- `build/Release/d3hud_tests.exe` — unit tests (also via `ctest`)
+- `build/Release/d3hud_tests.exe`, `build/Release/d3hud_overlay_tests.exe` — the tests (also via `ctest`)
 - Recordings: any path; convention `recordings/<name>.bin`
 
 ## Build & automated checks
@@ -20,7 +20,8 @@ build\Release\D3Hud.Reader.exe --selftest         # finds a marker in a child pr
 ```
 
 The unit tests include every bundled plugin against a fake host (what it draws, what its panel says), so a plugin change is
-checked without the game. Close a running overlay before building (`LNK1104` otherwise).
+checked without the game. The overlay tests let the salvage and the cube automation work in a fake game (no real mouse, no
+real game) and draw the HUD without a window. Close a running overlay before building (`LNK1104` otherwise).
 
 ## M0 manual test cases (run on your desktop, no game involved)
 
@@ -31,7 +32,7 @@ Open a Notepad window first (most tests use it as the target).
 | T1 | `D3Hud.Overlay.exe --demo --target Notepad` | Overlay appears over the Notepad window: a minimap with dots near its top-right corner, a row of small panel tabs (Info, Drops, Items, Actors, the plugins' tabs, a cogwheel) at its bottom-right, and the plugins' boxes (health bar list, time split) at its left | All visible, positioned over Notepad, not on the whole desktop |
 | T2 | (same, look closely) | Background around dots/panels is fully transparent | You can read Notepad's text THROUGH the overlay; no black box, no colored fringe around text |
 | T3 | (default state) click on Notepad where the overlay covers it | Clicks pass through to Notepad | Caret moves / title bar reacts — Notepad gets every click |
-| T4 | Press **F8**, then click the *Items* tab to pin its panel and scroll its table | Overlay becomes interactive | Rows highlight on hover, scrollbar draggable; Notepad no longer gets those clicks. F8 again reverts to pass-through |
+| T4 | Hold **Ctrl** and click the *Items* tab to pin its panel, then scroll its table with Ctrl held | The overlay takes the mouse only while Ctrl is held over a panel | Rows highlight on hover, scrollbar draggable; without Ctrl the clicks reach Notepad, also over the panel |
 | T5 | Press **F9** | The dock tabs and panels hide, the minimap stays | Toggle works both ways |
 | T6 | Watch ~30 s | Scene animates: player arrow travels a circle; white dots wander; blue dots move in 2 packs of 4; one yellow dot with 3 smaller yellow satellites; a purple dot sits still; 2 cyan diamonds + 1 green diamond are static. Dots leaving the circle become small rim ticks | Motion is smooth, no flicker, no ghosting |
 | T7 | Hover the *Info* tab | `~60 fps` (or your monitor refresh) in the Info panel | FPS ≥ 30 sustained |

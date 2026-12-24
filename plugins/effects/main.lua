@@ -4,7 +4,8 @@
 --
 -- The game keeps many more effects than anyone wants to see: item passives that renew themselves every second,
 -- statuses that monsters put on you, the game's own housekeeping. Three modes (the panel and the options):
---   Important only (default): pylons, shrines, cheat death and the health potion, plus powers you add yourself
+--   Important only (default): pylons, shrines, cheat death (the Enchantress' and the classes' passives) and the health
+--                  potion, plus powers you add yourself
 --   Without noise: everything except what is shorter than a few seconds, longer than half an hour, or on a list
 --                  of name fragments
 --   Everything
@@ -51,8 +52,15 @@ local KNOWN = {
     [30211] = "Health Potion",
 }
 
--- The game keeps the cheat death cooldown as a long buff (a short one renews the passive itself): it is a cooldown.
+-- The game keeps the cheat death cooldown as a long buff (a short one renews the passive itself): it is a cooldown. That was
+-- measured with the Enchantress' (above); the classes' own passives are taken to work the same way.
 local CHEAT_DEATH = { [484963] = true, [485530] = true, [485531] = true, [485532] = true }
+for sno, name in pairs({
+    [217819] = "Nerves of Steel", [324770] = "Awareness", [156484] = "Near Death Experience", [208474] = "Unstable Anomaly",
+    [218501] = "Spirit Vessel", [309830] = "Indestructible", [465952] = "Final Service",
+}) do
+    KNOWN[sno], CHEAT_DEATH[sno] = name, true
+end
 
 local BUFF_RGB, COOLDOWN_RGB = 0x5CC85C, 0xE8A040
 local BUFF_COLOR, COOLDOWN_COLOR, SOON_COLOR = 0xFF7CD67C, 0xFFE8A84C, 0xFFFFE066
@@ -68,12 +76,7 @@ local function number_set(text)
 end
 
 local function hidden_fragments()
-    local list = {}
-    for piece in string.gmatch(string.lower(d3hud.get("hidden")), "[^,]+") do
-        local trimmed = string.match(piece, "^%s*(.-)%s*$")
-        if trimmed ~= "" then list[#list + 1] = trimmed end
-    end
-    return list
+    return fmt.split_list(d3hud.get("hidden"), { lower = true })
 end
 
 local function shown_name(e)

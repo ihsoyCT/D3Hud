@@ -2,14 +2,15 @@
 --
 -- The ring gives one element at a time and moves on every 4 seconds. The game keeps the element that is active as a
 -- buff of the ring (power 430674) in an icon slot of its own, one slot per element, and the slot changes every
--- 240 ticks. The order of the elements differs between hero classes, so it is not written down here: the plugin
--- watches which slot follows which (about one lap, 16 to 28 s) and relearns as soon as the game contradicts what it
--- has learned, e.g. after you change the hero. What it cannot know is which element YOU want: press "mine" in the
--- Convention tab next to it; that is remembered for that cycle (a different hero class has a different one and asks
--- again).
+-- 240 ticks. The slots are the seven elements in alphabetical order (1 Arcane, 2 Cold, 3 Fire, 4 Holy, 5 Lightning,
+-- 6 Physical, 7 Poison), and the ring goes through the elements of the hero's class in that order, round and round
+-- (measured on a Demon Hunter: Fire, Lightning, Physical, Cold). Which elements a class has is written down below
+-- (the lists TurboHUD uses), so the order is known from the first element on, with nothing to learn.
 --
--- The slots are the seven elements in alphabetical order (the game's own: TurboHUD's per class lists of slots match
--- the classes' elements, e.g. Wizard 1 2 3 5 = Arcane, Cold, Fire, Lightning).
+-- Only if the class is not known, or the game contradicts the table (a patch, say), the plugin falls back to what it
+-- can see: it watches which slot follows which (about one lap, 16 to 28 s) and relearns whenever the game disagrees.
+-- What it cannot know is which element YOU want: press "mine" in the Convention tab next to it; that is remembered
+-- for that cycle (a different hero class has a different one and asks again).
 
 local draw = d3hud.require("draw")
 local store = d3hud.require("store")
@@ -30,6 +31,17 @@ local COE = 430674
 local MAX_STEP = 8     -- the element buffs last 4 s; the ring's 16 s marker (a lap) is not one
 local GRACE = 2        -- seconds without the ring's buff before we forget where in the cycle we were
 local YELLOW, WHITE, GRAY = 0xFFFFE066, 0xFFFFFFFF, 0xFFB0B0B8
+
+-- the elements of each hero class (d3hud.player().class_id) as slots; the ring cycles through them in this order
+local CLASS_ELEMENTS = {
+    [1] = { 2, 3, 5, 6 },     -- Barbarian: Cold, Fire, Lightning, Physical
+    [2] = { 3, 4, 5, 6 },     -- Crusader: Fire, Holy, Lightning, Physical
+    [3] = { 2, 3, 5, 6 },     -- Demon Hunter: Cold, Fire, Lightning, Physical
+    [4] = { 2, 3, 4, 5, 6 },  -- Monk: Cold, Fire, Holy, Lightning, Physical
+    [5] = { 2, 6, 7 },        -- Necromancer: Cold, Physical, Poison
+    [6] = { 2, 3, 6, 7 },     -- Witch Doctor: Cold, Fire, Physical, Poison
+    [7] = { 1, 2, 3, 5 },     -- Wizard: Arcane, Cold, Fire, Lightning
+}
 
 -- slot -> the element, with a colour people know it by (0xAARRGGBB)
 local ELEMENTS = {
@@ -60,6 +72,14 @@ end
 
 following = numbers(store.unpack_map(d3hud.get("cycle"), { sep = "," }))
 for cycle, slot in pairs(store.unpack_map(d3hud.get("mine"), { sep = ";", number = true })) do mine[cycle] = slot end
+
+-- The order of a hero class from the table above: every element is followed by the next of its list, the last by the first.
+local function seed_class(class_id)
+    local list = CLASS_ELEMENTS[class_id]
+    if not list then return end
+    following = {}
+    for i, slot in ipairs(list) do following[slot] = list[i % #list + 1] end
+end
 
 local function save_cycle() d3hud.set("cycle", store.pack_map(following, { sep = "," })) end
 local function save_mine() d3hud.set("mine", store.pack_map(mine, { sep = ";" })) end
@@ -102,8 +122,25 @@ local function learn(prev, slot)
     end
 end
 
+local deaths  -- the death counter last frame
+local class_id  -- the hero class the order was taken from
+
 local function update()
     local now = d3hud.frame().time_ms / 1000
+    -- Dying restarts the ring from its first element. Forget where in the cycle we were (the order itself stays):
+    -- otherwise the first element after the revival would look like the game contradicting what was learned.
+    if d3hud.player then
+        local p = d3hud.player()
+        if p and p.deaths then
+            if deaths and p.deaths ~= deaths then cur, last_slot, last_seen, lap = nil, nil, nil, nil end
+            deaths = p.deaths
+        end
+        if p and p.class_id and p.class_id ~= class_id then  -- another hero (or the first look at this one)
+            class_id = p.class_id
+            seed_class(class_id)
+            cur, last_slot, last_seen, lap = nil, nil, nil, nil
+        end
+    end
     local e = active_element()
     if e then
         if last_slot and e.slot ~= last_slot then learn(last_slot, e.slot) end
@@ -161,12 +198,12 @@ d3hud.box{
         if not text then return end
         local scale = d3hud.get("hud_scale")
         local w, h = d3hud.text_size(text, scale)
-        local icon = icons[wanted()]
+        local icon = icons[cur.slot]  -- the element that is active now; the text names the one you want
         if not icon then
             draw.shadowed(x, y, color, text, scale)
             return w, h
         end
-        local side = h * 1.5  -- the icon of the element you want, left of the countdown
+        local side = h * 1.5  -- the icon of the active element, left of the countdown
         d3hud.draw_image(icon, x, y, side, side)
         draw.shadowed(x + side + 6, y + (side - h) / 2, color, text, scale)
         return side + 6 + w, side

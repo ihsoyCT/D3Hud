@@ -9,14 +9,15 @@
 // mouse input to the game.
 //
 // Stops at once on: Esc, the user moving the mouse, the game losing focus,
-// the salvage tab or inventory closing, or an item that does not vanish.
+// the salvage tab or inventory closing, an item that does not vanish, or a
+// confirmation that does not close.
 #pragma once
 
-#include "Win32.h"
-
+#include <cstdint>
 #include <string>
 #include <vector>
 
+#include "GameInput.h"
 #include "Salvage.h"
 #include "Snapshot.h"
 
@@ -24,8 +25,8 @@ namespace d3hud {
 
 class SalvageRunner {
 public:
-    // `overlay` is the HUD window (client px = overlay px), `game` the D3 window.
-    void Start(HWND overlay, HWND game);
+    explicit SalvageRunner(GameInput& input) : input_(input) {}
+    void Start();
     void Stop(const char* why);
     bool Active() const { return step_ != Step::Idle; }
     void Tick(const WorldSnapshot& snap, const SafeArea& safe, const SalvageRules& rules);
@@ -35,28 +36,29 @@ private:
     enum class Step { Idle, Batch, WaitBatch, Anvil, NextItem, WaitGone, WaitPrompt };
     // Moves the cursor now, clicks on a later tick (the game wants a hover first); the next
     // action waits `postMs` after the click.
-    void QueueClick(const UiRect& uiRect, float screenW, float screenH, ULONGLONG hoverMs, ULONGLONG postMs);
-    bool CursorMovedByUser() const;
+    void QueueClick(const UiRect& uiRect, float screenW, float screenH, uint64_t hoverMs, uint64_t postMs);
     void Finish(const char* note);
 
     struct Flight {
         uint64_t id;
-        ULONGLONG at;
+        uint64_t at;
     };
 
+    GameInput& input_;
     Step step_ = Step::Idle;
-    HWND overlay_ = nullptr, game_ = nullptr;
-    ULONGLONG nextAt_ = 0, startedAt_ = 0, confirmAt_ = 0;
+    uint64_t nextAt_ = 0, confirmAt_ = 0;
+    uint64_t questionSince_ = 0;   // when the confirmation that is open was first seen; 0 = none is
     bool clickPending_ = false;
-    ULONGLONG clickAt_ = 0, postClickMs_ = 100;
-    POINT cursor_ = {-1, -1};  // where we last put the cursor (screen px)
+    uint64_t clickAt_ = 0, postClickMs_ = 100;
+    CursorWatch cursor_;
+    FocusWatch focus_;
     std::vector<Flight> flights_;  // clicked items not yet seen gone
     int batchIdx_ = 0;             // 0 = blue next, 1 = yellow next, 2 = done
     ItemRarity batchQuality_ = ItemRarity::Magic;
     int batchCount_ = 0;
-    ULONGLONG batchSince_ = 0;
+    uint64_t batchSince_ = 0;
     uint64_t promptItem_ = 0;      // legendary whose confirmation we are waiting for
-    ULONGLONG promptSince_ = 0;
+    uint64_t promptSince_ = 0;
     bool promptHandled_ = false;   // its OK was clicked
     int done_ = 0;
     std::string status_ = "idle";

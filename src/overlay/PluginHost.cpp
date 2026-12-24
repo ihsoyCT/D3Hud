@@ -134,6 +134,23 @@ struct PluginHost::HostFns {
         return 1;
     }
 
+    static d3h_bool GetCube(d3h_cube* out) {
+        const WorldSnapshot* s = g_host->snap_;
+        if (s == nullptr) return 0;
+        d3h_cube r{};
+        r.size = out->size;  // the caller's struct size: a prefix is copied
+        r.valid = s->cube.valid != 0;
+        for (int i = 0; i < D3H_CUBE_SLOTS; ++i) r.gbid[i] = 0xFFFFFFFFu;
+        if (r.valid) {
+            for (int i = 0; i < D3H_CUBE_SLOTS && i < kCubeSlots; ++i) {
+                r.gbid[i] = s->cube.gbid[i];
+                strncpy_s(r.name[i], sizeof(r.name[i]), s->cube.name[i], _TRUNCATE);
+            }
+        }
+        memcpy(out, &r, std::min<size_t>(out->size, sizeof(r)));
+        return 1;
+    }
+
     static d3h_bool GetWallet(d3h_wallet* out) {
         const WorldSnapshot* s = g_host->snap_;
         if (s == nullptr) return 0;
@@ -263,7 +280,8 @@ struct PluginHost::HostFns {
         r.id = it.id;
         r.sno = it.snoId;
         r.rarity = static_cast<int32_t>(it.rarity);
-        r.verdict = static_cast<int32_t>(it.verdict);
+        const HudRenderer& hud = g_host->renderer_;
+        r.verdict = static_cast<int32_t>(VerdictOf(WhyKept(it, hud.safeArea(), hud.salvageRules(), s->items, s->itemCount)));
         r.flags = (it.ancient ? D3H_FLAG_ANCIENT : 0u) | (it.primal ? D3H_FLAG_PRIMAL : 0u) |
                   (it.bonus ? D3H_FLAG_BONUS : 0u) | (it.identified ? 0u : D3H_FLAG_UNIDENTIFIED);
         r.location = it.location;
@@ -512,6 +530,7 @@ PluginHost::PluginHost(HudRenderer& renderer) : renderer_(renderer) {
     host_.get_item = HostFns::GetItem;
     host_.get_effect = HostFns::GetEffect;
     host_.get_wallet = HostFns::GetWallet;
+    host_.get_cube = HostFns::GetCube;
     host_.get_player = HostFns::GetPlayer;
     host_.get_skill = HostFns::GetSkill;
     host_.get_health = HostFns::GetHealth;
@@ -698,9 +717,9 @@ void PluginHost::DrawSettingsOf(const std::string& plugin) {
                 break;
             }
             case D3H_SETTING_STRING: {
-                char buf[512] = {};
-                if (settings_.GetString(d->key, s)) strncpy_s(buf, sizeof(buf), s.c_str(), _TRUNCATE);
-                if (ImGui::InputText(d->label.c_str(), buf, sizeof(buf))) changed = settings_.SetString(d->key, buf);
+                std::string buf(PluginSettings::kMaxString + 1, '\0');  // room for all of it: the rest would be gone with the first key
+                if (settings_.GetString(d->key, s)) s.copy(buf.data(), PluginSettings::kMaxString);
+                if (ImGui::InputText(d->label.c_str(), buf.data(), buf.size())) changed = settings_.SetString(d->key, buf.c_str());
                 break;
             }
             case D3H_SETTING_CHOICE: {

@@ -47,8 +47,13 @@ int AttribBlockScan::Finish(AttribTable* table, bool verbose) {
     if (verbose)
         std::print("attribute groups: {} block base(s) from {} item group id(s)\n", bases.size(),
                    wanted_.size());
+    // The sweep only finds the blocks of the groups it was given, often just the few that were missing. The blocks known so
+    // far stay, behind the new ones: without them the life bars or buffs that live there are gone until the next sweep.
+    const int found = static_cast<int>(bases.size());
+    for (const uint64_t known : table->GetBases())
+        if (bases.size() < kMaxAttribBases && std::ranges::find(bases, known) == bases.end()) bases.push_back(known);
     table->SetBases(bases);
-    return static_cast<int>(bases.size());
+    return found;
 }
 
 int AttribTable::Discover(const Process& proc, const std::vector<uint32_t>& groupIds, bool verbose) {
@@ -93,6 +98,28 @@ AttribTable::Result AttribTable::Get(const Process& proc, uint32_t groupId, uint
     }
     if (matched) return Result::NotFound;
     return Result::Unresolved;
+}
+
+bool AttribTable::HasEntries(const Process& proc, uint32_t groupId) const {
+    const uint64_t off = static_cast<uint64_t>(groupId & 0xFFFF) * kAttribGroupStride;
+    for (uint64_t base : GetBases()) {
+        uint8_t hdr[0x1C];
+        if (!proc.Read(base + off, hdr, sizeof(hdr))) continue;
+        uint32_t id, mask;
+        memcpy(&id, hdr, 4);
+        memcpy(&mask, hdr + 0x18, 4);
+        if (id != groupId || !IsMask(mask)) continue;
+        std::vector<uint64_t> buckets(static_cast<size_t>(mask) + 1);
+        if (!proc.Read(base + off + kAttribBucketsOffset, buckets.data(), buckets.size() * 8)) continue;
+        for (uint32_t i = 0; i <= mask; ++i) {
+            uint8_t e[16];
+            if (buckets[i] == 0 || !proc.Read(buckets[i], e, sizeof(e))) continue;
+            uint32_t key;
+            memcpy(&key, e + 8, 4);
+            if (AttribBucket(key, mask) == i) return true;  // an entry sits where its key says; leftovers do not
+        }
+    }
+    return false;
 }
 
 // Appends every entry of the hash map at `map`: u32 bucket mask at +0, u64 pointer to the buckets at +0x10.

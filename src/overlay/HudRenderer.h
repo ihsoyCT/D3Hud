@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "CubeCraft.h"
+#include "RiftTracker.h"
 #include "Salvage.h"
 #include "SceneCells.h"
 #include "Settings.h"
@@ -44,6 +46,12 @@ struct LabelStyle {
     float scale = 1.0f;      // text size multiplier
     float bgAlpha = 0.69f;   // dark plate behind the text
     uint32_t colLegendary = 0xFF8C19, colSet = 0x50FF50, colPrimal = 0xFF4646, colBonus = 0x5AE6FF;  // 0xRRGGBB
+    // like TurboHUD: ancient and primal labels get a filled plate (legendary colour / set colour, a border in the
+    // primal colour); items of an Armory loadout get a red label whatever they are; a ring on the floor under drops
+    bool fill = true;
+    bool markArmory = true;
+    uint32_t colArmory = 0xE02828;
+    bool circles = true;
 };
 
 // "A"/"P" badges on item icons and the card shown for hovered items.
@@ -52,6 +60,13 @@ struct ItemStyle {
     float badgeScale = 1.0f;
     int badgeCorner = 0;        // 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
     bool badgeAugment = true;   // prefix the Caldesann's augment rank ("125A")
+    bool markArmory = true;     // a small shield on items that are in one of the Armory loadouts
+    int armoryCorner = 2;       // 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right
+    bool gemRank = true;        // the rank of the legendary gem socketed into an item
+    int gemCorner = 3;          // bottom right: the top corners hold the A/P badge and the augment rank
+    uint32_t colGem = 0xF0F040;
+    bool cacheTag = true;       // "A3: T10" on Horadric Caches (bottom right)
+    uint32_t colArmory = 0x40C8FF;  // 0xRRGGBB
     uint32_t colAncient = 0xFFAF32, colPrimal = 0xFF4646;  // 0xRRGGBB
     int hoverMode = 0;          // card for: 0 unidentified items only, 1 every item, 2 off
     float hoverAlpha = 0.88f;
@@ -70,7 +85,8 @@ struct DropStyle {
     int maxEntries = 500;       // oldest entries are dropped past this; 0 = keep all
     bool showRunTimer = false;  // "Run 04:12" at the top centre of the screen
     bool showRift = true;       // "Rift 47%  ETA 1:40" while a rift progress bar is open
-    int minRunSeconds = 30;     // shorter world visits are not listed as runs (town hops)
+    int minRunSeconds = 30;     // shorter ones are not listed as runs
+    bool runsElsewhere = false; // list the stays outside of rifts (a bounty zone, the town) as well
 };
 
 struct MinimapLayout {
@@ -108,9 +124,10 @@ struct MinimapLayout {
     // auto salvage (stored in the same ini)
     SafeArea safeArea;
     SalvageRules salvageRules;
+    CubeRules cubeRules;  // Kanai's Cube automation (same ini)
 
     // panel placement (same ini): collapsed tabs dock bottom-right; hover
-    // expands, F8+click pins, dragging moves (fractions of window size).
+    // expands, a click pins, dragging moves (fractions of window size).
     static constexpr int kPanelCount = 5;  // Info, Drops, Items, Actors, Settings
     bool panelPinned[kPanelCount] = {};
     bool panelHidden[kPanelCount] = {false, false, false, true, false};  // Actors = debug
@@ -124,19 +141,20 @@ struct MinimapLayout {
     bool dockAutoHide = false;       // dock shows only near the cursor or while a panel is open
     float panelAlpha = 0.94f;        // panel background opacity
     bool compact = false;            // tighter padding and spacing
+    int interactKey = 1;             // held to click panels and the dock: 0 Alt, 1 Ctrl, 2 Shift, 3 none (hover is enough); not Alt: the game shows item labels on it
     bool readerAutostart = false;    // start D3Hud.Reader together with the overlay (live mode)
     int readerHz = 60;               // reader publish rate, applied when the reader starts
     bool diagFps = false;            // fps / counts line at the bottom-left
     bool diagReader = false;         // reader state, last log line and errors at the bottom-left
-    bool salvageConfirm = false;     // the anvil button needs a second click before a run starts
+    bool salvageConfirm = true;      // the anvil button needs a second click before a run starts
     bool salvagePreview = true;      // red marks on items a run would destroy
-    bool safeOnlyAtAnvil = true;     // safe area + its editor are shown only while the salvage tab is open
+    bool safeOnlyAtAnvil = true;     // safe area + its editor are shown only at the salvage tab and Kanai's Cube
     uint32_t salvagePreviewRgb = 0xFF3232;
 
     // global hotkeys (virtual-key codes, 0 = unbound); ids 1.. in main.cpp
-    enum HotkeyAction { kHkClickThrough, kHkPanels, kHkQuit, kHkMapOrientation, kHkPanelFirst /* + PanelId */ };
+    enum HotkeyAction { kHkClickThrough, kHkPanels, kHkQuit, kHkPanelFirst /* + PanelId */ };
     static constexpr int kHotkeyCount = kHkPanelFirst + kPanelCount;
-    uint8_t hotkeys[kHotkeyCount] = {0x77, 0x78, 0x23, 0x76, 0, 0, 0, 0, 0};  // F8 F9 END F7
+    uint8_t hotkeys[kHotkeyCount] = {0x77, 0x78, 0x23, 0, 0, 0, 0, 0};  // F8 F9 END
 
     // Binds every persisted field to its ini key (see HudRenderer.cpp); Load and Save are built on it.
     void Describe(SettingsTable& table);
@@ -165,7 +183,7 @@ struct MinimapLayout {
 
 // Panels of the HUD: collapsed tabs docked at the bottom-right. Hovering a tab
 // (or an open panel) expands it - view-only, since the overlay is
-// click-through; F8 makes the overlay interactive and a click on the tab pins
+// click-through except over panels and the dock, where a click on the tab pins
 // the panel open; dragging a panel moves it and the position persists.
 enum class PanelId { Info = 0, Drops, Items, Actors, Settings };
 
@@ -188,27 +206,37 @@ struct SalvageStatus {
     bool startClicked = false, stopClicked = false;
 };
 
+// Kanai's Cube automation as the cube panel shows it; the panel sets the *Clicked flags, the owner (CubeRunner) acts.
+struct CubeStatus {
+    bool running = false;
+    const char* status = "";
+    bool startClicked = false, stopClicked = false;
+    const std::unordered_set<uint64_t>* rejected = nullptr;  // items the game gave back: not counted, never tried again
+};
+
 struct HudOptions {
     bool showMinimap = true;
     bool showPanels = true;
     bool inputInteractive = false;    // F8 state: true = overlay captures mouse
     unsigned pluginPanelToggleMask = 0;  // bit i: the hotkey of plugin panel i fired this frame
     unsigned panelToggleMask = 0;     // bit i: the hotkey of panel i fired this frame (Draw consumes it)
-    int mapOrientation = 0;           // F7 cycles; see OrientForMap (live default: 2)
+    int mapOrientation = 0;           // see OrientForMap (live: 2, confirmed in-game)
     float cursorX = -1.f, cursorY = -1.f;  // mouse in overlay client px (Win32: works click-through)
     bool haveLabelCenter = false;  // live: player position extrapolated to "now" for world labels
     Vec2 labelCenter;
     ReaderStatus* reader = nullptr;  // live mode: reader start/stop in the Info panel
     SalvageStatus* salvage = nullptr;  // live mode: auto salvage panel
+    CubeStatus* cube = nullptr;        // live mode: Kanai's Cube panel
     // Out (filled by Draw): overlay client-px rects where the owner makes the overlay
     // interactive while the cursor is inside, so they are clickable without F8: the
     // anvil's salvage button, the safe-area toolbar (and grid while editing), the search box.
-    struct HotRect { float x0, y0, x1, y1; };
+    // needsKey: only live while the interact key is held (panels, dock), so a stray click still reaches the game.
+    struct HotRect { float x0, y0, x1, y1; bool needsKey; };
     static constexpr int kMaxHot = 32;
     HotRect hot[kMaxHot] = {};
     int hotCount = 0;
-    void AddHot(float x0, float y0, float x1, float y1) {
-        if (hotCount < kMaxHot) hot[hotCount++] = {x0, y0, x1, y1};
+    void AddHot(float x0, float y0, float x1, float y1, bool needsKey = false) {
+        if (hotCount < kMaxHot) hot[hotCount++] = {x0, y0, x1, y1, needsKey};
     }
     bool mouseLive = false;  // the overlay receives mouse input right now (F8, or over a hot rect)
 };
@@ -263,6 +291,11 @@ public:
     // Hotkey bindings for main.cpp: re-register when TakeHotkeysDirty(); while a key is being
     // captured in Settings the owner must ignore hotkey presses.
     const uint8_t* hotkeys() const { return layout_.hotkeys; }
+    // Virtual key that must be held for the mouse to reach panels and the dock; 0 = no key needed.
+    int InteractVk() const {
+        constexpr int vks[] = {0x12 /* VK_MENU */, 0x11 /* VK_CONTROL */, 0x10 /* VK_SHIFT */, 0};
+        return vks[std::clamp(layout_.interactKey, 0, 3)];
+    }
     // The hotkeys of the plugins' dock panels (every plugin panel gets one to bind in Settings > Hotkeys), in registration order.
     static constexpr int kMaxPluginHotkeys = 32;
     std::vector<uint8_t> PluginPanelHotkeys() const {
@@ -277,10 +310,11 @@ public:
     int readerHz() const { return layout_.readerHz; }
     const SafeArea& safeArea() const { return layout_.safeArea; }
     const SalvageRules& salvageRules() const { return layout_.salvageRules; }
+    const CubeRules& cubeRules() const { return layout_.cubeRules; }
 
 private:
-    // Panel framework: returns true when the panel should draw its body.
-    // `defaultSize` > 0 makes the panel user-resizable (size remembered).
+    friend struct HudTest;  // src/tests/test_overlay.cpp
+
     // The state of one panel, wherever it lives: built-in panels keep it in layout_ and the arrays
     // below, plugin panels in layout_.pluginPanels and their PluginPanel.
     struct PanelView {
@@ -367,23 +401,25 @@ private:
     int lastStashTab_ = -1;
     double stashTabSince_ = 0.0;
     char searchQuery_[64] = {};
+    bool stashWasOpen_ = false;  // to clear the search when the stash closes
     void DrawDropSettings();
-    // Runs: one per world visit (the world id changes), with their own drop counts.
+    // Runs: one per rift or stay in another place, with their own drop counts.
     struct RunEntry {
         char start[9] = {};  // local wall-clock HH:MM:SS
         double seconds = 0.0;
-        uint32_t world = 0;
+        int rift = 0;        // RiftTracker's number; 0 = no rift
+        bool greater = false;
+        uint32_t place = 0;  // outside of rifts: WorldSnapshot::worldSnoId
         int drops = 0, ancient = 0, primal = 0;
     };
     void UpdateRuns(const WorldSnapshot& snap);
     void ResetSession();
     void DrawRunTimer(const WorldSnapshot& snap);
-    std::vector<std::pair<double, float>> riftSamples_;  // (time, progress) while a rift bar is open
+    RiftTracker rift_;
     std::vector<RunEntry> runs_;  // finished runs, oldest first
     RunEntry run_;                // the current one
     bool haveRun_ = false;
     double runStartT_ = 0.0, sessionStartT_ = -1.0;
-    double grStartT_ = -1.0;  // when the overlay first saw the greater-rift bar (its 15 min timer start, estimated)
     int sessDrops_ = 0, sessAncient_ = 0, sessPrimal_ = 0, sessBonus_ = 0;  // legendary/set, ancient, primal, bonus
     void DrawReaderSettings();
     void DrawDiagnostics(const WorldSnapshot& snap, const HudOptions& opt, double fps);
@@ -397,7 +433,9 @@ private:
     char profileName_[32] = {};
     bool hotkeysDirty_ = true;
     double salvageArmedUntil_ = 0.0;  // first click of a confirmed salvage start
+    double cubeArmedUntil_ = 0.0;     // first click of a confirmed cube start
     bool captureReady_ = false;  // no key held since the capture began
+    bool hotkeyPageDrawn_ = false;  // in the last frame
     int captureHotkey_ = -1;  // hotkey action waiting for a key press, or -1
     void DrawSalvageSettings();
     static constexpr int kPanels = MinimapLayout::kPanelCount;
@@ -430,6 +468,8 @@ private:
     void DrawGroundLabels(const WorldSnapshot& snap, const HudOptions& opt);
     void DrawDropsPanel(const WorldSnapshot& snap, const HudOptions& opt);
     void DrawAutoSalvage(const WorldSnapshot& snap, HudOptions& opt);
+    void DrawCubePanel(const WorldSnapshot& snap, HudOptions& opt);
+    void DrawCubeSettings();
     bool editSafeArea_ = false;
 
     // Session log of legendary/set items seen on the ground (newest last).
@@ -438,7 +478,7 @@ private:
         char time[9] = {};  // local wall-clock HH:MM:SS when first seen
     };
     std::vector<DropEntry> drops_;
-    std::unordered_map<uint64_t, size_t> dropIndex_;  // item (acd) id -> drops_ index
+    std::unordered_map<uint64_t, uint32_t> dropsSeen_;  // item (acd) id -> its SNO, of every drop counted this session
     void DrawInfo(const WorldSnapshot& snap, const HudOptions& opt, double fps, const char* sourceName);
     int selectedRow_ = -1;
     ImGuiTextFilter filter_;
@@ -446,7 +486,5 @@ private:
     std::filesystem::path layoutPath_;
     const char* layoutStatus_ = "";
 };
-
-const char* VerdictName(SalvageVerdict v);
 
 }  // namespace d3hud

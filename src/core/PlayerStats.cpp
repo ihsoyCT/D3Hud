@@ -17,7 +17,7 @@ HeroClass HeroClassFromActorName(const char* name) {
     struct Entry { const char* token; HeroClass cls; };
     static const Entry kTable[] = {
         {"barbarian", HeroClass::Barbarian}, {"crusader", HeroClass::Crusader}, {"demonhunter", HeroClass::DemonHunter},
-        {"monk", HeroClass::Monk},           {"necromancer", HeroClass::Necromancer}, {"witchdoctor", HeroClass::WitchDoctor},
+        {"monk", HeroClass::Monk},           {"necro", HeroClass::Necromancer}, {"witchdoctor", HeroClass::WitchDoctor},
         {"wizard", HeroClass::Wizard},
     };
     for (const Entry& e : kTable)
