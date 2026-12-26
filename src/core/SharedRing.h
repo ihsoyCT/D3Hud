@@ -16,7 +16,8 @@ public:
     static constexpr const char* kName = "Local\\D3HudRingV1";
 
     // Create (writer) or open (reader) the ring. Fails if mapping cannot be made.
-    bool Create();
+    // The tests pass a name of their own: with kName they would write into the ring of a running HUD.
+    bool Create(const char* name = kName);
     [[nodiscard]] bool Open();
     void Close();
 

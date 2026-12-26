@@ -175,7 +175,7 @@ static void TestPickPlayerCluster() {
 static void TestSharedRing() {
     using namespace d3hud;
     SharedRing ring;
-    CHECK(ring.Create());
+    CHECK(ring.Create(("Local\\D3HudRingTest" + std::to_string(GetCurrentProcessId())).c_str()));
     WorldSnapshot probe;
     CHECK(!ring.Poll(&probe));  // empty ring
 
