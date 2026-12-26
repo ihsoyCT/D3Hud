@@ -324,6 +324,34 @@ static void TestAcdItemDecode() {
     CHECK(!DecodeAcdItem(rec.data(), 0x192, &r));  // free slot
 }
 
+// Which of several players is ours: the one that holds the backpack, wherever the others stand.
+static void TestLocalPlayer() {
+    constexpr uint32_t kMe = 0x77910091, kOther = 0x77920092;
+    auto item = [](uint32_t parent, int32_t location) {
+        AcdItemRecord r;
+        r.parentAcd = parent;
+        r.location = location;
+        return r;
+    };
+    // the equipped items of others and the gems in sockets do not count; nothing carried: not known
+    CHECK(InventoryOwner({item(kOther, 1), item(kOther, 2), item(0x77A000A0, 20), item(0, 0), item(kNoAcd, 0), item(kMe, 0)}) == kMe);
+    CHECK(InventoryOwner({item(kMe, 15)}) == kMe);
+    CHECK(InventoryOwner({item(kOther, 1)}) == kNoAcd && InventoryOwner({}) == kNoAcd);
+
+    RawActor me, other;
+    me.acd = kMe;
+    me.x = 110.f;
+    me.z = 100.f;
+    other.acd = kOther;  // stands where we were a moment ago
+    other.x = other.z = 100.f;
+    const Vec2 hint{100.f, 100.f};
+    CHECK(PickLocalPlayer({&other, &me}, kMe, kOther, hint) == &me);        // also corrects an earlier wrong choice
+    CHECK(PickLocalPlayer({&other, &me}, kNoAcd, kMe, hint) == &me);        // owner not read yet: stay with the same one
+    CHECK(PickLocalPlayer({&me, &other}, 0x12340001, kMe, hint) == &me);    // owner of an earlier game
+    CHECK(PickLocalPlayer({&me, &other}, kNoAcd, kNoAcd, hint) == &other);  // nothing known: the nearest
+    CHECK(PickLocalPlayer({}, kMe, kMe, hint) == nullptr);
+}
+
 static void TestSnapshotInterp() {
     static WorldSnapshot a, b, out;  // large: keep off the stack
     memset(&a, 0, sizeof(a));
@@ -4079,6 +4107,7 @@ int main() {
     TestConventionPlugin();
     TestConventionClassTable();
     TestRaii();
+    TestLocalPlayer();
     TestSnapshotInterp();
     TestAcdItemDecode();
     TestMapOrientation();

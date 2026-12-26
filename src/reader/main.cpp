@@ -224,8 +224,8 @@ static void RefreshGroundEffectNames(bool force) {
     std::print("ground effects: {} name(s) from the groundeffects plugin's list\n", names.size());
 }
 
-// Classified, drawable actors -> snapshot. The local player is the Player actor
-// nearest to `hint` (single-player: the only one); *player receives it.
+// Classified, drawable actors -> snapshot. The local player is the one of the
+// Player actors that PickLocalPlayer names (ownerAcd, lastAcd, hint); *player receives it.
 // Classify, then refine monsters by their ACD quality (champion/rare/...).
 // Returns false if not drawn; *unresolved is set for monsters whose ACD record
 // was not found in any known block.
@@ -302,11 +302,11 @@ static bool IsIllusion(const Process& proc, const AcdTable* acds, const AttribTa
 }
 
 static int FillActors(const Process& proc, const AcdTable* acds, const AttribTable* attribs,
-                      const std::vector<RawActor>& raw, const SnoTable& sno, Vec2 hint,
-                      WorldSnapshot* snap, RawActor* player, bool* havePlayer,
+                      const std::vector<RawActor>& raw, const SnoTable& sno,
+                      uint32_t ownerAcd, uint32_t lastAcd, Vec2 hint, WorldSnapshot* snap, RawActor* player, bool* havePlayer,
                       std::vector<uint32_t>* hpMissingGroups = nullptr) {
     *havePlayer = false;
-    float best = 1e30f;
+    std::vector<const RawActor*> players;
     int unresolvedCount = 0;
     snap->actorCount = 0;
     snap->health.actorsDropped = 0;
@@ -326,14 +326,7 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
         bool unresolved;
         if (!ClassifyWithQuality(proc, acds, info, a, &kind, &quality, &unresolved)) continue;
         unresolvedCount += unresolved;
-        if (kind == ActorKind::Player) {
-            const float d = (a.x - hint.x) * (a.x - hint.x) + (a.z - hint.y) * (a.z - hint.y);
-            if (d < best) {
-                best = d;
-                *player = a;
-                *havePlayer = true;
-            }
-        }
+        if (kind == ActorKind::Player) players.push_back(&a);
         if (snap->actorCount >= kMaxActors) {
             if (snap->health.actorsDropped < 0xFFFF) ++snap->health.actorsDropped;  // a huge pack: say so instead of hiding it
             continue;
@@ -366,6 +359,10 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
         if ((kind == ActorKind::Pylon || kind == ActorKind::Shrine) && GizmoUsed(proc, acds, attribs, a))
             s.itemFlags = kActorFlagUsed;
     }
+    if (const RawActor* local = PickLocalPlayer(players, ownerAcd, lastAcd, hint)) {
+        *player = *local;
+        *havePlayer = true;
+    }
     return unresolvedCount;
 }
 
@@ -373,13 +370,13 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
 // backpack row by row. Stash items go to *stash (optional; not published as a
 // list - they would not fit kMaxItems - but needed when one is hovered).
 // *groupIds receives every item's attribute group id (for AttribTable discovery);
-// returns how many items' attribute groups could not be located.
+// returns how many items' attribute groups could not be located. *ownerAcd receives the character that holds them.
 static int BuildInventory(const Process& proc, const AcdTable& acds, const AttribTable& attribs,
                           const SnoTable& sno, const ItemNameTable& names,
                           std::vector<ItemSnapshot>* out, std::vector<uint32_t>* groupIds,
                           std::vector<ItemSnapshot>* stash = nullptr,
                           std::unordered_set<uint32_t>* annIds = nullptr,
-                          const std::unordered_set<uint32_t>* armoryIds = nullptr) {
+                          const std::unordered_set<uint32_t>* armoryIds = nullptr, uint32_t* ownerAcd = nullptr) {
     out->clear();
     groupIds->clear();
     if (stash != nullptr) stash->clear();
@@ -387,6 +384,7 @@ static int BuildInventory(const Process& proc, const AcdTable& acds, const Attri
     int unresolved = 0;
     std::vector<AcdItemRecord> placed;
     acds.ReadPlaced(proc, &placed);
+    if (ownerAcd != nullptr) *ownerAcd = InventoryOwner(placed);
     std::unordered_map<uint32_t, uint8_t> gemRank;  // parent item's ACD id -> rank of the legendary gem in it
     for (const AcdItemRecord& r : placed) {
         if (annIds != nullptr && r.annId != 0 && r.annId != 0xFFFFFFFFu) annIds->insert(r.annId);  // what the Armory refers to
@@ -498,8 +496,12 @@ static int DumpActors(const Process& proc, const std::filesystem::path& snoPath)
     WorldSnapshot snap;
     RawActor p;
     bool havePlayer = false;
-    FillActors(proc, &acds, &attribs, raw, sno, player, &snap, &p, &havePlayer);
+    std::vector<AcdItemRecord> placed;
+    acds.ReadPlaced(proc, &placed);
+    const uint32_t owner = InventoryOwner(placed);
+    FillActors(proc, &acds, &attribs, raw, sno, owner, kNoAcd, player, &snap, &p, &havePlayer);
     if (havePlayer) player = {p.x, p.z};
+    std::print("local player: acd {:08X}, the items' owner is {:08X}\n", havePlayer ? p.acd : kNoAcd, owner);
     WriteActorDump(proc, &acds, &attribs, raw, sno, player, base);
     return 0;
 }
@@ -1691,6 +1693,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
     // buffs and cooldowns of the player: its whole attribute map is ~1000 entries, so read it ~10 Hz and
     // copy the result into every snapshot; the game clock is extrapolated between reads (Effects.h)
     uint32_t playerAcd = 0xFFFFFFFF;
+    uint32_t ownerAcd = kNoAcd;  // who holds the backpack: this tells our character from other players
     ULONGLONG effectsAt = 0;
     std::vector<AttribEntry> playerAttrs;
     std::vector<EffectSnapshot> effects;
@@ -1736,7 +1739,8 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                 QueryPerformanceCounter(&fillStart);
                 hpGroups.clear();
                 const int unresolved =
-                    FillActors(proc, &acds, &attribs, raw, sno, lastPlayer, &snap, &player, &havePlayer, &hpGroups);
+                    FillActors(proc, &acds, &attribs, raw, sno, ownerAcd, playerAcd, lastPlayer, &snap, &player,
+                               &havePlayer, &hpGroups);
                 statFill += msSince(fillStart);
                 statUnresolved = unresolved;
                 const ULONGLONG now = GetTickCount64();
@@ -1798,7 +1802,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
         if (ok) {
             if (acds.baseCount() > 0 && inventoryPace.Due(GetTickCount64())) {
                 const int itemsUnresolved = BuildInventory(proc, acds, attribs, sno, itemNames,
-                                                           &inventory, &itemGroups, &stash, &ownAnnIds, &armoryIds);
+                                                           &inventory, &itemGroups, &stash, &ownAnnIds, &armoryIds, &ownerAcd);
                 healthItemsUnresolved = itemsUnresolved;
                 inventoryAt = GetTickCount64();
                 inventoryPace.Read(inventoryAt);

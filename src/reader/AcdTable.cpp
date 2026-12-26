@@ -27,6 +27,39 @@ bool DecodeAcdItem(const uint8_t* rec, uint32_t index, AcdItemRecord* out) {
     return true;
 }
 
+uint32_t InventoryOwner(const std::vector<AcdItemRecord>& placed) {
+    std::unordered_map<uint32_t, int> votes;
+    uint32_t best = kNoAcd;
+    int bestVotes = 0;
+    for (const AcdItemRecord& r : placed) {
+        if (r.location != kItemLocationBackpack && r.location != kItemLocationStash) continue;
+        if (r.parentAcd == 0 || r.parentAcd == kNoAcd) continue;
+        if (const int v = ++votes[r.parentAcd]; v > bestVotes) {
+            bestVotes = v;
+            best = r.parentAcd;
+        }
+    }
+    return best;
+}
+
+const RawActor* PickLocalPlayer(const std::vector<const RawActor*>& players, uint32_t owner, uint32_t last, Vec2 hint) {
+    for (const uint32_t acd : {owner, last}) {
+        if (acd == kNoAcd) continue;
+        for (const RawActor* p : players)
+            if (p->acd == acd) return p;
+    }
+    const RawActor* best = nullptr;
+    float bestDist = 0.f;
+    for (const RawActor* p : players) {
+        const float d = (p->x - hint.x) * (p->x - hint.x) + (p->z - hint.y) * (p->z - hint.y);
+        if (best == nullptr || d < bestDist) {
+            best = p;
+            bestDist = d;
+        }
+    }
+    return best;
+}
+
 ActorKind ApplyMonsterQuality(ActorKind kind, uint32_t quality) {
     if (kind != ActorKind::Trash && kind != ActorKind::Boss) return kind;
     switch (static_cast<MonsterQuality>(quality)) {
