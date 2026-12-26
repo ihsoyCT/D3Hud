@@ -590,7 +590,9 @@ flagged actors and logs any single-snapshot loss of more than a quarter of an el
   TurboHUD reads +0x150 for this in its client; that is not the field in this one. `AcdItemRecord::parentAcd`.
 - **The same field names the character** for everything it carries (seen live 2026-12-25): all 42 backpack, equipped and stash
   items had the player's ACD id there. The client should have no backpack or stash of other players, so the holder of those items
-  is the local player (`InventoryOwner`).
+  is the local player (`InventoryOwner`). The record also names the
+  world it is in at **+0x118** and the scene at **+0x11C** (seen live over two zone changes): the world id equals that of the
+  scene records (+12) and is right at once, while for a moment the scenes of the old and the new world are both in memory.
   Before, the reader took the player actor nearest to the last position, which could change
   to another player close by. Not yet seen with a second player in the game.
 - **Legendary gem rank**: attribute **1403** (the tsv's `Jewel_Rank` 1398 + 5) on the gem's own attribute group: 142 and 141 on two

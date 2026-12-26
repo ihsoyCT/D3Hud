@@ -36,6 +36,7 @@ struct AcdItemRecord {
     uint32_t annId = 0;         // +0x88 (TurboHUD's AnnId): what the Armory loadouts refer to
     uint32_t parentAcd = 0;     // +0x120: what holds it: the character (backpack, equipped, stash), or for a gem
                                 // (location 20) the item it is socketed into; measured live
+    uint32_t worldId = 0;       // +0x118: the world it is in (SceneRecord::world); changes at once with a zone change
     uint32_t sno = 0;
     uint32_t gbid = 0;
     uint32_t attribGroup = 0;   // +0x130: fast attribute group id (see AttribTable)

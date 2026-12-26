@@ -312,9 +312,11 @@ static void TestAcdItemDecode() {
     put(0x124, 0);           // backpack
     put(0x128, 3);           // column
     put(0x12C, 2);           // row
+    put(0x118, 0x77340006);  // world
     put(0x190, 1);           // unidentified (in-game: the unided dagger)
     AcdItemRecord r;
     CHECK(DecodeAcdItem(rec.data(), 0x192, &r));
+    CHECK(r.worldId == 0x77340006);
     CHECK(r.sno == 210851 && r.gbid == 1638662964u && r.location == 0 && r.x == 3 && r.y == 2);
     CHECK(r.unidentified);
     put(0x190, 0);
@@ -322,6 +324,20 @@ static void TestAcdItemDecode() {
     CHECK(!DecodeAcdItem(rec.data(), 0x193, &r));  // id index must match the slot
     put(0x00, 0xFFFFFFFF);
     CHECK(!DecodeAcdItem(rec.data(), 0x192, &r));  // free slot
+}
+
+// The map shown is that of the world the player is in, also while the one it left is still in memory.
+static void TestScenesOfWorld() {
+    constexpr uint32_t kTown = 0x77330005, kZone = 0x77340006;
+    const std::vector<SceneRecord> all = {{1, kTown, 100, 0.f, 0.f, 240.f, 240.f}, {2, kTown, 101, 240.f, 0.f, 480.f, 240.f},
+                                          {3, kZone, 200, 0.f, 0.f, 240.f, 240.f}};
+    std::vector<SceneSnapshot> out;
+    CHECK(ScenesOfWorld(all, kZone, {50.f, 50.f}, &out) && out.size() == 1 && out[0].sno == 200);
+    CHECK(ScenesOfWorld(all, kTown, {50.f, 50.f}, &out) && out.size() == 2);
+    CHECK(!ScenesOfWorld(all, 0x77360008, {50.f, 50.f}, &out) && out.empty());        // its scenes are not loaded yet
+    CHECK(!ScenesOfWorld(all, kZone, {300.f, 50.f}, &out) && out.size() == 1);        // the tile below the player is missing
+    CHECK(ScenesOfWorld(all, 0, {300.f, 50.f}, &out) && out.size() == 2);             // world not known: by position
+    CHECK(!ScenesOfWorld(all, 0, {900.f, 900.f}, &out) && out.empty());
 }
 
 // Which of several players is ours: the one that holds the backpack, wherever the others stand.
@@ -4107,6 +4123,7 @@ int main() {
     TestConventionPlugin();
     TestConventionClassTable();
     TestRaii();
+    TestScenesOfWorld();
     TestLocalPlayer();
     TestSnapshotInterp();
     TestAcdItemDecode();
