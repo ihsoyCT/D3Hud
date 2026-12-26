@@ -78,7 +78,7 @@ local function hostile_table()
 end
 
 local first_seen = {}  -- actor id -> time_ms the circle was first seen
-local circles = {}     -- this snapshot's areas: { x, y, dist, id, label, radius, life, kind = "oculus" | "altar" | "hostile" }
+local circles = {}     -- this snapshot's areas: { x, y, height, dist, id, label, radius, life, kind = "oculus" | "altar" | "hostile" }
 local now_ms = 0
 
 -- What the altar's colours are known to be; any other variant is labelled with its colour.
@@ -105,12 +105,12 @@ d3hud.on("snapshot", function()
             first_seen[a.id] = first_seen[a.id] or now_ms
             local hostile = hostile_table()[string.lower(a.name)]
             if hostile then
-                list[#list + 1] = { x = a.x, y = a.y, dist = a.dist, id = a.id, kind = "hostile",
+                list[#list + 1] = { x = a.x, y = a.y, height = a.height, dist = a.dist, id = a.id, kind = "hostile",
                                     label = hostile[1], radius = hostile[2] or d3hud.get("radius_default"), life = hostile[3] }
             elseif variant(a.name) then
                 local v = variant(a.name)
                 local known = ALTAR[v]
-                list[#list + 1] = { x = a.x, y = a.y, dist = a.dist, id = a.id, kind = v == "" and "oculus" or "altar",
+                list[#list + 1] = { x = a.x, y = a.y, height = a.height, dist = a.dist, id = a.id, kind = v == "" and "oculus" or "altar",
                                     label = v == "" and "Oculus" or known and known[1] or ("Altar " .. v:gsub("_", " ")),
                                     rgb = known and known[2] }
             end
@@ -124,17 +124,17 @@ end)
 
 -- The ring point that is at 12 o'clock on the screen, and which way round the ring goes clockwise there (+1 or -1 along
 -- the segments). Found with a small circle around the middle, which is on the screen whenever the middle is.
-local function clock_start(x, y)
-    local cx, cy = d3hud.world_to_screen(x, y)
+local function clock_start(x, y, height)
+    local cx, cy = d3hud.world_to_screen(x, y, height)
     if not cx then return 0, 1 end
     local top, top_y = 0, math.huge
     for i = 0, SEGMENTS - 1 do
-        local sx, sy = d3hud.world_to_screen(x + COS[i], y + SIN[i])
+        local sx, sy = d3hud.world_to_screen(x + COS[i], y + SIN[i], height)
         if sy and sy < top_y then top, top_y = i, sy end
     end
     -- the screen's y points down, so a positive cross product of two steps around is clockwise
-    local ax, ay = d3hud.world_to_screen(x + COS[0], y + SIN[0])
-    local bx, by = d3hud.world_to_screen(x + COS[SEGMENTS // 4], y + SIN[SEGMENTS // 4])
+    local ax, ay = d3hud.world_to_screen(x + COS[0], y + SIN[0], height)
+    local bx, by = d3hud.world_to_screen(x + COS[SEGMENTS // 4], y + SIN[SEGMENTS // 4], height)
     local dir = 1
     if ax and bx and (ax - cx) * (by - cy) - (ay - cy) * (bx - cx) < 0 then dir = -1 end
     return top, dir
@@ -161,23 +161,23 @@ d3hud.on("frame", function()
             local solid = SEGMENTS
             if d3hud.get("clock") and left then solid = math.floor(math.max(0, math.min(1, left / total)) * SEGMENTS + 0.5) end
             local faint = draw.argb(rgb, d3hud.get("clock_faint"))
-            local start, dir = clock_start(c.x, c.y)
+            local start, dir = clock_start(c.x, c.y, c.height)
             local px, py
             for k = 0, SEGMENTS do
                 local i = (start + dir * k) % SEGMENTS
-                local sx, sy = d3hud.world_to_screen(c.x + COS[i] * radius, c.y + SIN[i] * radius)
+                local sx, sy = d3hud.world_to_screen(c.x + COS[i] * radius, c.y + SIN[i] * radius, c.height)
                 -- the part that has gone is the one after 12 o'clock, so the boundary (the hand) moves clockwise
                 if sx and px then d3hud.draw_line(px, py, sx, sy, k > SEGMENTS - solid and argb or faint, inside and thick + 1 or thick) end
                 px, py = sx, sy  -- nil off the screen: the next segment is not joined to it
             end
             if solid < SEGMENTS then
                 local i = (start + dir * (SEGMENTS - solid)) % SEGMENTS
-                local hx, hy = d3hud.world_to_screen(c.x, c.y)
-                local ex, ey = d3hud.world_to_screen(c.x + COS[i] * radius, c.y + SIN[i] * radius)
+                local hx, hy = d3hud.world_to_screen(c.x, c.y, c.height)
+                local ex, ey = d3hud.world_to_screen(c.x + COS[i] * radius, c.y + SIN[i] * radius, c.height)
                 if hx and ex then d3hud.draw_line(hx, hy, ex, ey, argb, thick) end
             end
             if d3hud.get("countdown") and left then
-                local cx, cy = d3hud.world_to_screen(c.x, c.y)
+                local cx, cy = d3hud.world_to_screen(c.x, c.y, c.height)
                 if cx and left > 0 then
                     local text = string.format("%s %.1f", c.label, left)
                     local tw, th = d3hud.text_size(text, 1.2)

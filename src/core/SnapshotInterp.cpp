@@ -20,6 +20,7 @@ void InterpolateSnapshot(const WorldSnapshot& a, const WorldSnapshot& b, float t
     if (t >= 1.f) return;
     if (t < 0.f) t = 0.f;
     out->playerPos = {Lerp(a.playerPos.x, b.playerPos.x, t), Lerp(a.playerPos.y, b.playerPos.y, t)};
+    out->playerHeight = Lerp(a.playerHeight, b.playerHeight, t);
     out->playerHeading = LerpAngle(a.playerHeading, b.playerHeading, t);
 
     std::unordered_map<uint64_t, const ActorSnapshot*> prev;
@@ -31,6 +32,7 @@ void InterpolateSnapshot(const WorldSnapshot& a, const WorldSnapshot& b, float t
         if (it == prev.end()) continue;
         const ActorSnapshot& p = *it->second;
         o.world = {Lerp(p.world.x, o.world.x, t), Lerp(p.world.y, o.world.y, t)};
+        o.height = Lerp(p.height, o.height, t);
         o.heading = LerpAngle(p.heading, o.heading, t);
     }
 }

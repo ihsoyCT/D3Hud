@@ -2,5 +2,5 @@
 return {
     name = "corpses",
     version = "1.0",
-    api = 7,
+    api = 14,
 }

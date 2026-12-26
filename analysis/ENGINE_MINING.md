@@ -438,6 +438,10 @@ used. Attributes: 1461 holds 488566..488632, one value per kind of monster, prob
 no owner attribute was there in a solo game, so whether another player's corpses can be told apart is not known. The
 actor's state is 5 near the player; far away (from about 60 units) it was 4, 1 or 0, with the attributes unchanged.
 
+**Height (seen live 2026-12-25 with `--actors`)**: the vertical axis of an actor's position is on the ground for the player as for
+what lies there: the player at 207.48, monsters 207.48, corpses 207.38, all on level ground (worn items and effects sit higher).
+So actor minus player is the `dz` the screen projection wants. Published as `ActorSnapshot::height` / `WorldSnapshot::playerHeight`.
+
 ## Gold, blood shards and crafting materials (the wallet; found live 2026-10-31)
 
 Not attributes of the player and not item records (`--stacks` lists every placed item: gems in the backpack carry their stack in

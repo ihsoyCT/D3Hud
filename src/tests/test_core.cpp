@@ -330,6 +330,7 @@ static void TestSnapshotInterp() {
     memset(&b, 0, sizeof(b));
     a.playerPos = {0.f, 0.f};
     b.playerPos = {10.f, -20.f};
+    b.playerHeight = 4.f;
     a.actorCount = 1;
     a.actors[0].id = 42;
     a.actors[0].world = {100.f, 100.f};
@@ -338,9 +339,11 @@ static void TestSnapshotInterp() {
     b.actors[0].world = {5.f, 5.f};
     b.actors[1].id = 42;  // moved actor, different index than in a
     b.actors[1].world = {110.f, 90.f};
+    b.actors[1].height = -6.f;
 
     InterpolateSnapshot(a, b, 0.5f, &out);
     CHECK(out.playerPos.x == 5.f && out.playerPos.y == -10.f);
+    CHECK(out.playerHeight == 2.f && out.actors[1].height == -3.f && HeightAbovePlayer(out.actors[1], out) == -5.f);
     CHECK(out.actorCount == 2);
     CHECK(out.actors[0].world.x == 5.f && out.actors[0].world.y == 5.f);       // taken as-is
     CHECK(out.actors[1].world.x == 105.f && out.actors[1].world.y == 95.f);    // matched by id
@@ -735,9 +738,9 @@ d3h_bool GetActor(uint32_t i, d3h_actor* out) {
     *out = g.actors[i];
     return 1;
 }
-d3h_bool WorldToScreen(d3h_vec2 w, float, d3h_vec2* out) {
+d3h_bool WorldToScreen(d3h_vec2 w, float dz, d3h_vec2* out) {
     if (w.x < 0) return 0;  // "off screen"
-    *out = w;
+    *out = {w.x, w.y - dz};  // higher up in the world is higher up on the screen
     return 1;
 }
 void DrawRect(int32_t, d3h_rect r, d3h_color, d3h_bool, float) { g.rects.push_back(r); }
@@ -1451,7 +1454,7 @@ static void TestLuaSandbox() {
 
     CHECK(load("ok", "assert(os == nil and io == nil and require == nil and dofile == nil and loadfile == nil and load == nil "
                      "and debug == nil and package == nil and collectgarbage == nil and print == nil)\n"
-                     "assert(string.dump == nil and d3hud.api == 13)\n"
+                     "assert(string.dump == nil and d3hud.api == 14)\n"
                      "assert(string.format('%d', 3) == '3' and math.floor(2.5) == 2 and #table.concat({'a','b'}) == 2)") != nullptr);
     CHECK(err.empty());
 
@@ -2525,6 +2528,12 @@ static void TestCorpsesPlugin() {
     CHECK(show() == 32);
     CHECK(!fake::g.segments.empty() && fake::g.segments[0].color == 0xDC40FFB0u);
     CHECK(!fake::g.segments.empty() && std::abs(fake::g.segments[0].a.x - 132.5f) < 0.01f);
+
+    // a corpse down a stair: the ring is at its height, not at the player's
+    const float level = fake::g.segments.empty() ? 0.f : fake::g.segments[0].a.y;
+    fake::g.actors[0].height_above_player = -8.f;
+    CHECK(show() == 32);
+    CHECK(!fake::g.segments.empty() && std::abs(fake::g.segments[0].a.y - (level + 8.f)) < 0.01f);
 
     // a used corpse is gone from the list, and so is its ring
     fake::g.actors = {ground(kCorpse, 160.f)};

@@ -131,7 +131,7 @@ local function update()
             else
                 seen[a.id] = { hp = a.hp_current, max = a.hp_max, frac = a.hp, name = a.display_name or a.name, hurt = -1e9 }
             end
-            if a.hp > 0 and d3hud.world_to_screen(a.x, a.y, 0) then  -- alive and on the screen
+            if a.hp > 0 and d3hud.world_to_screen(a.x, a.y, a.height) then  -- alive and on the screen
                 remaining = remaining + a.hp_current
                 elites = elites + 1
             end

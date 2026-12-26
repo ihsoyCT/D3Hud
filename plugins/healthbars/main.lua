@@ -171,7 +171,7 @@ d3hud.on("frame", function()
         local c = colour[a.kind]
         if c and a.hp > 0 and (copies or not a.illusion) and not (hide_full and a.hp >= 0.999) then
             a.color = c
-            a.sx, a.sy = d3hud.world_to_screen(a.x, a.y, lift)  -- nil when off the screen
+            a.sx, a.sy = d3hud.world_to_screen(a.x, a.y, a.height + lift)  -- nil when off the screen
             if show_affixes then a.tags = affix_tags(a) end
             elites[#elites + 1] = a
             if a.sx or list_all then listed[#listed + 1] = a end

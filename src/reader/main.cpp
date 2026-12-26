@@ -341,6 +341,7 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
         ActorSnapshot& s = snap->actors[snap->actorCount++];
         s.id = a.id;
         s.world = {a.x, a.z};
+        s.height = a.y;
         s.heading = a.heading;
         s.kind = kind;
         strncpy_s(s.name, info->name.c_str(), _TRUNCATE);
@@ -1756,6 +1757,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                     playerAcd = player.acd;
                     if (const SnoInfo* pi = sno.Find(player.sno)) heroClass = HeroClassFromActorName(pi->name.c_str());
                     snap.playerPos = lastPlayer;
+                    snap.playerHeight = player.y;
                     snap.playerHeading = player.heading;
                     ok = true;
                 }
@@ -1764,6 +1766,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
             PlayerPosition p;
             if (tracker.ReadPosition(proc, &p)) {
                 snap.playerPos = {p.x, p.z};
+                snap.playerHeight = p.y;
                 ok = true;
             }
         }

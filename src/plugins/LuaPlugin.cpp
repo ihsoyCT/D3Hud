@@ -190,12 +190,13 @@ struct LuaBinding {
 
     // The actor as a Lua table: everything the snapshot knows about it.
     static void PushActor(lua_State* L, const d3h_actor& a, const d3h_frame& f) {
-        lua_createtable(L, 0, 20);
+        lua_createtable(L, 0, 26);
         SetNum(L, "id", static_cast<double>(a.id));
         SetNum(L, "x", a.pos.x);
         SetNum(L, "y", a.pos.y);
         SetNum(L, "dist", std::hypot(a.pos.x - f.player_pos.x, a.pos.y - f.player_pos.y));  // world units from the player
         SetNum(L, "heading", a.heading);
+        SetNum(L, "height", a.height_above_player);  // above the player's feet, for world_to_screen (API 14)
         SetNum(L, "hp", a.hp_fraction);  // 0..1, -1 = not read
         SetNum(L, "hp_current", a.hp_current);
         SetNum(L, "hp_max", a.hp_max);

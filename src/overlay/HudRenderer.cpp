@@ -1157,8 +1157,9 @@ void HudRenderer::DrawGroundLabels(const WorldSnapshot& snap, const HudOptions& 
             }
         }
         if (!pass) continue;
+        const float dz = HeightAbovePlayer(a, snap);
         Vec2 p;
-        if (!WorldToScreen(a.world, 0.f, center, display.x, display.y, &p)) continue;
+        if (!WorldToScreen(a.world, dz, center, display.x, display.y, &p)) continue;
         char label[kNameLen + 24];
         snprintf(label, sizeof(label), "%s%s%s", armory ? "Armory: " : "",
                  (a.itemFlags & kItemFlagPrimal)    ? "Primal "
@@ -1188,7 +1189,7 @@ void HudRenderer::DrawGroundLabels(const WorldSnapshot& snap, const HudOptions& 
             for (int k = 0; k < kPoints && visible; ++k) {
                 const float ang = static_cast<float>(k) * 6.2831853f / kPoints;
                 Vec2 q;
-                visible = WorldToScreen({a.world.x + radius * pulse * std::cos(ang), a.world.y + radius * pulse * std::sin(ang)}, 0.f,
+                visible = WorldToScreen({a.world.x + radius * pulse * std::cos(ang), a.world.y + radius * pulse * std::sin(ang)}, dz,
                                         center, display.x, display.y, &q);
                 ring[k] = ImVec2(q.x, q.y);
             }

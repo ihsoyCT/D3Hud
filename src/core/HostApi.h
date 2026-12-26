@@ -24,7 +24,7 @@
 extern "C" {
 #endif
 
-#define D3H_API_VERSION 13 /* 2: effects (get_effect), d3h_frame.effect_count; 3: movable boxes (register_box);
+#define D3H_API_VERSION 14 /* 2: effects (get_effect), d3h_frame.effect_count; 3: movable boxes (register_box);
                              4: images (load_image, draw_image); 5: actor kind ground_effect;
                              6: gold, blood shards and crafting materials (get_wallet);
                              7: the player's numbers, equipped skills and the reader's health (get_player, get_skill, get_health);
@@ -33,7 +33,8 @@ extern "C" {
                              10: permanent powers (get_passive, d3h_frame.passive_count);
                              11: d3h_actor.display_name (the English name; a rare's generated name), type_name;
                              12: D3H_FLAG_ILLUSION (actor.illusion: a copy of another monster);
-                             13: the powers active in Kanai's Cube (get_cube) */
+                             13: the powers active in Kanai's Cube (get_cube);
+                             14: d3h_actor.height_above_player */
 #define D3H_NAME_LEN 48
 
 typedef int32_t d3h_bool; /* 0 / 1 */
@@ -118,6 +119,8 @@ typedef struct d3h_actor {
     /* appended in API 11 */
     char display_name[D3H_NAME_LEN]; /* what the game calls it ("Risen"; a rare: "Kauza, Torturer of Souls"); the internal name when the host has no English name */
     char type_name[D3H_NAME_LEN];    /* the kind of monster in English, also for a rare ("Returned Archer"); same fallback */
+    /* appended in API 14 */
+    float height_above_player; /* world units its feet are above (below: negative) the player's: what world_to_screen wants */
 } d3h_actor;
 
 typedef struct d3h_item {
