@@ -34,7 +34,9 @@ enum class MonsterQuality : uint32_t {
 struct AcdItemRecord {
     uint32_t acd = 0;
     uint32_t annId = 0;         // +0x88 (TurboHUD's AnnId): what the Armory loadouts refer to
-    uint32_t parentAcd = 0;     // +0x120: the item this one is socketed into (gems, location 20); measured live
+    uint32_t parentAcd = 0;     // +0x120: what holds it: the character (backpack, equipped, stash), or for a gem
+                                // (location 20) the item it is socketed into; measured live
+    uint32_t worldId = 0;       // +0x118: the world it is in (SceneRecord::world); changes at once with a zone change
     uint32_t sno = 0;
     uint32_t gbid = 0;
     uint32_t attribGroup = 0;   // +0x130: fast attribute group id (see AttribTable)
@@ -47,6 +49,17 @@ struct AcdItemRecord {
 // Pure (unit-tested): decode the placement/identity fields of one ACD record
 // (kAcdStride bytes). False if the slot is free or the id does not match `index`.
 bool DecodeAcdItem(const uint8_t* rec, uint32_t index, AcdItemRecord* out);
+
+constexpr uint32_t kNoAcd = 0xFFFFFFFF;
+
+// Pure (unit-tested): the ACD id of the character this game client plays: the one that holds the backpack and the stash,
+// which the game only has for its own player (the equipped items of others may be known too). kNoAcd when both are empty.
+uint32_t InventoryOwner(const std::vector<AcdItemRecord>& placed);
+
+// Pure (unit-tested): which of the player actors is the local one. `owner` (InventoryOwner) decides; while it is not known or
+// not there, the one it was before (`last`), and only then the one nearest to `hint`: next to other players the nearest to
+// where we were a moment ago can be somebody else. nullptr when there is none.
+const RawActor* PickLocalPlayer(const std::vector<const RawActor*>& players, uint32_t owner, uint32_t last, Vec2 hint);
 
 // Pure (unit-tested): refine a monster's minimap kind by its ACD quality.
 ActorKind ApplyMonsterQuality(ActorKind kind, uint32_t quality);

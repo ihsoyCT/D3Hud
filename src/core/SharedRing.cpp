@@ -7,9 +7,9 @@ namespace {
 constexpr uint32_t kRingMagic = 0x524E4752;  // 'RNGR'
 }
 
-bool SharedRing::Create() {
+bool SharedRing::Create(const char* name) {
     const SIZE_T size = sizeof(Header) + sizeof(WorldSnapshot) * kCapacity;
-    map_.reset(CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, size, kName));
+    map_.reset(CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, size, name));
     if (!map_) return false;
     header_ = static_cast<Header*>(MapViewOfFile(map_.get(), FILE_MAP_ALL_ACCESS, 0, 0, size));
     if (header_ == nullptr) {

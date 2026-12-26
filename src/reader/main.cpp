@@ -224,8 +224,8 @@ static void RefreshGroundEffectNames(bool force) {
     std::print("ground effects: {} name(s) from the groundeffects plugin's list\n", names.size());
 }
 
-// Classified, drawable actors -> snapshot. The local player is the Player actor
-// nearest to `hint` (single-player: the only one); *player receives it.
+// Classified, drawable actors -> snapshot. The local player is the one of the
+// Player actors that PickLocalPlayer names (ownerAcd, lastAcd, hint); *player receives it.
 // Classify, then refine monsters by their ACD quality (champion/rare/...).
 // Returns false if not drawn; *unresolved is set for monsters whose ACD record
 // was not found in any known block.
@@ -302,11 +302,11 @@ static bool IsIllusion(const Process& proc, const AcdTable* acds, const AttribTa
 }
 
 static int FillActors(const Process& proc, const AcdTable* acds, const AttribTable* attribs,
-                      const std::vector<RawActor>& raw, const SnoTable& sno, Vec2 hint,
-                      WorldSnapshot* snap, RawActor* player, bool* havePlayer,
+                      const std::vector<RawActor>& raw, const SnoTable& sno,
+                      uint32_t ownerAcd, uint32_t lastAcd, Vec2 hint, WorldSnapshot* snap, RawActor* player, bool* havePlayer,
                       std::vector<uint32_t>* hpMissingGroups = nullptr) {
     *havePlayer = false;
-    float best = 1e30f;
+    std::vector<const RawActor*> players;
     int unresolvedCount = 0;
     snap->actorCount = 0;
     snap->health.actorsDropped = 0;
@@ -326,14 +326,7 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
         bool unresolved;
         if (!ClassifyWithQuality(proc, acds, info, a, &kind, &quality, &unresolved)) continue;
         unresolvedCount += unresolved;
-        if (kind == ActorKind::Player) {
-            const float d = (a.x - hint.x) * (a.x - hint.x) + (a.z - hint.y) * (a.z - hint.y);
-            if (d < best) {
-                best = d;
-                *player = a;
-                *havePlayer = true;
-            }
-        }
+        if (kind == ActorKind::Player) players.push_back(&a);
         if (snap->actorCount >= kMaxActors) {
             if (snap->health.actorsDropped < 0xFFFF) ++snap->health.actorsDropped;  // a huge pack: say so instead of hiding it
             continue;
@@ -341,6 +334,7 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
         ActorSnapshot& s = snap->actors[snap->actorCount++];
         s.id = a.id;
         s.world = {a.x, a.z};
+        s.height = a.y;
         s.heading = a.heading;
         s.kind = kind;
         strncpy_s(s.name, info->name.c_str(), _TRUNCATE);
@@ -365,6 +359,10 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
         if ((kind == ActorKind::Pylon || kind == ActorKind::Shrine) && GizmoUsed(proc, acds, attribs, a))
             s.itemFlags = kActorFlagUsed;
     }
+    if (const RawActor* local = PickLocalPlayer(players, ownerAcd, lastAcd, hint)) {
+        *player = *local;
+        *havePlayer = true;
+    }
     return unresolvedCount;
 }
 
@@ -372,13 +370,13 @@ static int FillActors(const Process& proc, const AcdTable* acds, const AttribTab
 // backpack row by row. Stash items go to *stash (optional; not published as a
 // list - they would not fit kMaxItems - but needed when one is hovered).
 // *groupIds receives every item's attribute group id (for AttribTable discovery);
-// returns how many items' attribute groups could not be located.
+// returns how many items' attribute groups could not be located. *ownerAcd receives the character that holds them.
 static int BuildInventory(const Process& proc, const AcdTable& acds, const AttribTable& attribs,
                           const SnoTable& sno, const ItemNameTable& names,
                           std::vector<ItemSnapshot>* out, std::vector<uint32_t>* groupIds,
                           std::vector<ItemSnapshot>* stash = nullptr,
                           std::unordered_set<uint32_t>* annIds = nullptr,
-                          const std::unordered_set<uint32_t>* armoryIds = nullptr) {
+                          const std::unordered_set<uint32_t>* armoryIds = nullptr, uint32_t* ownerAcd = nullptr) {
     out->clear();
     groupIds->clear();
     if (stash != nullptr) stash->clear();
@@ -386,6 +384,7 @@ static int BuildInventory(const Process& proc, const AcdTable& acds, const Attri
     int unresolved = 0;
     std::vector<AcdItemRecord> placed;
     acds.ReadPlaced(proc, &placed);
+    if (ownerAcd != nullptr) *ownerAcd = InventoryOwner(placed);
     std::unordered_map<uint32_t, uint8_t> gemRank;  // parent item's ACD id -> rank of the legendary gem in it
     for (const AcdItemRecord& r : placed) {
         if (annIds != nullptr && r.annId != 0 && r.annId != 0xFFFFFFFFu) annIds->insert(r.annId);  // what the Armory refers to
@@ -497,8 +496,12 @@ static int DumpActors(const Process& proc, const std::filesystem::path& snoPath)
     WorldSnapshot snap;
     RawActor p;
     bool havePlayer = false;
-    FillActors(proc, &acds, &attribs, raw, sno, player, &snap, &p, &havePlayer);
+    std::vector<AcdItemRecord> placed;
+    acds.ReadPlaced(proc, &placed);
+    const uint32_t owner = InventoryOwner(placed);
+    FillActors(proc, &acds, &attribs, raw, sno, owner, kNoAcd, player, &snap, &p, &havePlayer);
     if (havePlayer) player = {p.x, p.z};
+    std::print("local player: acd {:08X}, the items' owner is {:08X}\n", havePlayer ? p.acd : kNoAcd, owner);
     WriteActorDump(proc, &acds, &attribs, raw, sno, player, base);
     return 0;
 }
@@ -1318,6 +1321,23 @@ static DWORD WINAPI AcdScanThread(LPVOID param) {
     return 0;
 }
 
+// Looks for the actor array again (a full memory pass, ~2 s) off the publish loop.
+struct ActorScanJob {
+    const Process* proc;
+    uint64_t base;
+    bool found;
+    bool pending;  // a scan was started and its result not looked at yet (publish loop only)
+    std::atomic<bool> busy;
+};
+
+static DWORD WINAPI ActorScanThread(LPVOID param) {
+    auto* job = static_cast<ActorScanJob*>(param);
+    int votes = 0;
+    job->found = ActorList::FindBase(*job->proc, &job->base, &votes, true);
+    job->busy = false;
+    return 0;
+}
+
 // Looks for the wallet table (a full memory pass, ~3 s) off the publish loop.
 struct WalletScanJob {
     const Process* proc;
@@ -1430,25 +1450,6 @@ static DWORD WINAPI StartupScanThread(LPVOID param) {
     std::print("startup discovery done - bases cached\n");
     job->busy = false;
     return 0;
-}
-
-// The scenes of the world the player is in (the world of the scene containing
-// the player): other worlds' scenes stay in memory after leaving them.
-static void CurrentWorldScenes(const std::vector<SceneRecord>& all, Vec2 player,
-                               std::vector<SceneSnapshot>* out) {
-    out->clear();
-    uint32_t world = 0;
-    bool found = false;
-    for (const SceneRecord& s : all)
-        if (player.x >= s.x0 && player.x < s.x1 && player.y >= s.y0 && player.y < s.y1) {
-            world = s.world;
-            found = true;
-            break;
-        }
-    if (!found) return;
-    for (const SceneRecord& s : all)
-        if (s.world == world && out->size() < static_cast<size_t>(kMaxScenes))
-            out->push_back({s.sno, s.x0, s.y0, s.x1, s.y1});
 }
 
 // A stable id for the kind of place the player is in. The game's world ids are per instance (every
@@ -1631,6 +1632,11 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
     JoinOnExit cubeThread;
     CubeSnapshot cube;
     ULONGLONG cubeScanAt = 0;
+    // the actor array, looked for again when the player stays away (see the end of the loop)
+    ActorScanJob actorJob{&proc, 0, false, false, false};
+    JoinOnExit actorThread;
+    ULONGLONG lostSince = 0, actorScanAt = 0;
+    WorldSnapshot lastSnap{};  // what was published last
     ULONGLONG unresolvedSince = 0;
     ULONGLONG itemScanAt = 0;
     // starts a background scan: ACD blocks (if actorsToo), attribute blocks, and
@@ -1673,7 +1679,9 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
     ULONGLONG uiScanAt = 0;
     const ULONGLONG uiScanStart = GetTickCount64();
     // scenes: first scan once the player position is known (see the publish loop)
-    ULONGLONG sceneScanAt = 0, sceneMissingSince = 0;
+    ULONGLONG sceneScanAt = 0, sceneMissingSince = 0, sceneReadAt = 0;
+    uint32_t playerWorld = 0;  // id of the world the player is in, 0 unknown
+    bool inKnownScene = false;
     std::unordered_set<uint32_t> scenesTried;  // scene SNOs without known cells that a learn scan was started for
     // throughput stats, printed every 5 s
     auto msSince = [&qpcFreq](const LARGE_INTEGER& from) {
@@ -1690,6 +1698,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
     // buffs and cooldowns of the player: its whole attribute map is ~1000 entries, so read it ~10 Hz and
     // copy the result into every snapshot; the game clock is extrapolated between reads (Effects.h)
     uint32_t playerAcd = 0xFFFFFFFF;
+    uint32_t ownerAcd = kNoAcd;  // who holds the backpack: this tells our character from other players
     ULONGLONG effectsAt = 0;
     std::vector<AttribEntry> playerAttrs;
     std::vector<EffectSnapshot> effects;
@@ -1735,7 +1744,8 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                 QueryPerformanceCounter(&fillStart);
                 hpGroups.clear();
                 const int unresolved =
-                    FillActors(proc, &acds, &attribs, raw, sno, lastPlayer, &snap, &player, &havePlayer, &hpGroups);
+                    FillActors(proc, &acds, &attribs, raw, sno, ownerAcd, playerAcd, lastPlayer, &snap, &player,
+                               &havePlayer, &hpGroups);
                 statFill += msSince(fillStart);
                 statUnresolved = unresolved;
                 const ULONGLONG now = GetTickCount64();
@@ -1751,12 +1761,22 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                     unresolvedSince = 0;
                     startScan(true, false);
                 }
-                if (havePlayer) {
+                // on a loading screen the player's actor can be there already, at 0, 0
+                if (havePlayer && (player.x != 0.f || player.z != 0.f)) {
                     lastPlayer = {player.x, player.z};
                     playerAcd = player.acd;
                     if (const SnoInfo* pi = sno.Find(player.sno)) heroClass = HeroClassFromActorName(pi->name.c_str());
                     snap.playerPos = lastPlayer;
+                    snap.playerHeight = player.y;
                     snap.playerHeading = player.heading;
+                    AcdItemRecord pr;
+                    const uint32_t world = acds.ReadItem(proc, player.acd, &pr) && pr.worldId != 0xFFFFFFFF ? pr.worldId : 0;
+                    if (world != playerWorld) {  // another zone: the old map goes at once, the new one is read below
+                        playerWorld = world;
+                        worldScenes.clear();
+                        sceneReadAt = 0;
+                        inKnownScene = false;
+                    }
                     ok = true;
                 }
             }
@@ -1764,6 +1784,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
             PlayerPosition p;
             if (tracker.ReadPosition(proc, &p)) {
                 snap.playerPos = {p.x, p.z};
+                snap.playerHeight = p.y;
                 ok = true;
             }
         }
@@ -1795,7 +1816,7 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
         if (ok) {
             if (acds.baseCount() > 0 && inventoryPace.Due(GetTickCount64())) {
                 const int itemsUnresolved = BuildInventory(proc, acds, attribs, sno, itemNames,
-                                                           &inventory, &itemGroups, &stash, &ownAnnIds, &armoryIds);
+                                                           &inventory, &itemGroups, &stash, &ownAnnIds, &armoryIds, &ownerAcd);
                 healthItemsUnresolved = itemsUnresolved;
                 inventoryAt = GetTickCount64();
                 inventoryPace.Read(inventoryAt);
@@ -1838,27 +1859,30 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                     itemScanAt = inventoryAt;
                     startScan(false, false);
                 }
-                // map prediction: the current world's scenes; if the player stands in
-                // no known scene (new area, new blocks) rescan, at most every 10 s
-                // a failed read keeps the previous records and is retried on the next tick
+            }
+            // map prediction: the current world's scenes, once a second (sooner while the player stands in none: the
+            // game is still loading them); if it stays in no known scene (new area, new blocks) rescan, at most every 10 s
+            // a failed read keeps the previous records and is retried on the next tick
+            if (const ULONGLONG now = GetTickCount64();
+                acds.baseCount() > 0 && (sceneReadAt == 0 || now - sceneReadAt >= (inKnownScene ? 1000u : 200u))) {
+                sceneReadAt = now;
                 std::vector<uint32_t> unknownScenes;
                 if (sceneTable.baseCount() > 0) (void)sceneTable.Read(proc, sceneCells, &sceneRecords, &unknownScenes);
-                CurrentWorldScenes(sceneRecords, lastPlayer, &worldScenes);
-                if (!worldScenes.empty() || !ok) {
+                inKnownScene = ScenesOfWorld(sceneRecords, playerWorld, lastPlayer, &worldScenes);
+                if (inKnownScene) {
                     sceneMissingSince = 0;
                 } else if (sceneMissingSince == 0 && sceneScanAt != 0) {
-                    sceneMissingSince = inventoryAt;
-                } else if (!acdJob.busy && (sceneScanAt == 0 || (inventoryAt - sceneMissingSince > 3000 &&
-                                                                 inventoryAt - sceneScanAt > 10000))) {
-                    sceneScanAt = inventoryAt;
+                    sceneMissingSince = now;
+                } else if (!acdJob.busy && (sceneScanAt == 0 || (now - sceneMissingSince > 3000 && now - sceneScanAt > 10000))) {
+                    sceneScanAt = now;
                     startScan(false, true);
                 }
                 // a tile that loaded after the last scan: look for its cells in the game, once per scene SNO (a scene
                 // the game does not keep cells for must not make this run for ever), at most every 5 s
                 bool newScene = false;
                 for (uint32_t s : unknownScenes) newScene |= scenesTried.insert(s).second;
-                if (newScene && !acdJob.busy && inventoryAt - sceneScanAt > 5000) {
-                    sceneScanAt = inventoryAt;
+                if (newScene && !acdJob.busy && now - sceneScanAt > 5000) {
+                    sceneScanAt = now;
                     startScan(false, true);
                 }
             }
@@ -2022,6 +2046,8 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
                 set(HealthSource::Wallet, wallet.valid ? HealthState::Ok : HealthState::Missing);
             }
             failures = 0;
+            lostSince = 0;
+            if (!actorJob.busy) actorJob.pending = false;  // the player is back: the result is not needed
             statPublished++;
             snap.frameIndex = frame++;
             // QPC milliseconds (system-wide clock, sub-ms resolution): the overlay
@@ -2030,26 +2056,68 @@ static int RunPublish(const Process& proc, double seconds, const std::filesystem
             QueryPerformanceCounter(&stamp);
             snap.timestampMs = 1000.0 * static_cast<double>(stamp.QuadPart) / qpcFreq.QuadPart;
             ring.Publish(snap);
+            lastSnap = snap;
         } else if (++failures >= 5) {
-            // area change / game restart moves the array (or the tracked record)
-            std::print("source lost - rescanning...\n");
             if (actors.valid()) {
-                uint64_t base = 0;
-                int votes = 0;
-                if (!ActorList::FindBase(proc, &base, &votes, true)) {
-                    std::print(stderr, "rescan failed\n");
-                    return 1;
+                // A loading screen or the menus. Show nothing instead of the place that was left; what does not belong to
+                // a place (items, wallet, dialogs, rift progress) stays as it was.
+                if (frame > 0) {
+                    lastSnap.actorCount = 0;
+                    lastSnap.sceneCount = 0;
+                    lastSnap.effectCount = 0;
+                    lastSnap.hoveredItemPlus1 = 0;
+                    lastSnap.gameTick = -1;
+                    lastSnap.frameIndex = frame++;
+                    lastSnap.timestampMs = qpcMs();
+                    ring.Publish(lastSnap);
                 }
-                actors.setBase(base);
+                // The array nearly always stays where it is, and then the player is seen again as soon as the zone is
+                // loaded. A game restart moves it: look for it when this takes longer, in the background.
+                const ULONGLONG now = GetTickCount64();
+                if (lostSince == 0) {
+                    lostSince = now;
+                    std::print("player gone (loading or in the menus)\n");
+                }
+                if (actorJob.pending && !actorJob.busy) {
+                    actorJob.pending = false;
+                    if (!actorJob.found) {
+                        std::print(stderr, "rescan failed\n");
+                        return 1;
+                    }
+                    ActorList candidate;
+                    candidate.setBase(actorJob.base);
+                    std::vector<RawActor> there;
+                    // in the menus the best match can be anything: only an array with a player in it is the right one
+                    if (actorJob.base != actors.base() && candidate.Read(proc, &there) &&
+                        std::any_of(there.begin(), there.end(), [&sno](const RawActor& a) {
+                            const SnoInfo* info = sno.Find(a.sno);
+                            return info != nullptr && info->kind == "Player";
+                        })) {
+                        std::print("actor array moved\n");
+                        actors.setBase(actorJob.base);
+                    }
+                }
+                if (!actorJob.pending && now - lostSince > 2000 && now - actorScanAt > 5000) {
+                    actorScanAt = now;
+                    if (actorThread.h != nullptr) {
+                        WaitForSingleObject(actorThread.h, INFINITE);  // finished (!pending)
+                        CloseHandle(actorThread.h);
+                        actorThread.h = nullptr;
+                    }
+                    actorJob.pending = actorJob.busy = true;
+                    actorThread.h = CreateThread(nullptr, 0, ActorScanThread, &actorJob, 0, nullptr);
+                    if (actorThread.h == nullptr) actorJob.pending = actorJob.busy = false;
+                }
             } else {
+                std::print("source lost - rescanning...\n");
                 PlayerFindResult found;
                 if (!PlayerTracker::Find(proc, &found, false)) {
                     std::print(stderr, "rescan failed\n");
                     return 1;
                 }
                 tracker.setRecord(found.recordAddr);
+                failures = 0;
             }
-            failures = 0;
         }
         if (seconds > 0 && GetTickCount64() - t0 > static_cast<ULONGLONG>(seconds * 1000.0)) {
             std::print("publish done: {} frames\n", static_cast<unsigned long long>(frame));

@@ -175,7 +175,7 @@ static void TestPickPlayerCluster() {
 static void TestSharedRing() {
     using namespace d3hud;
     SharedRing ring;
-    CHECK(ring.Create());
+    CHECK(ring.Create(("Local\\D3HudRingTest" + std::to_string(GetCurrentProcessId())).c_str()));
     WorldSnapshot probe;
     CHECK(!ring.Poll(&probe));  // empty ring
 
@@ -312,9 +312,11 @@ static void TestAcdItemDecode() {
     put(0x124, 0);           // backpack
     put(0x128, 3);           // column
     put(0x12C, 2);           // row
+    put(0x118, 0x77340006);  // world
     put(0x190, 1);           // unidentified (in-game: the unided dagger)
     AcdItemRecord r;
     CHECK(DecodeAcdItem(rec.data(), 0x192, &r));
+    CHECK(r.worldId == 0x77340006);
     CHECK(r.sno == 210851 && r.gbid == 1638662964u && r.location == 0 && r.x == 3 && r.y == 2);
     CHECK(r.unidentified);
     put(0x190, 0);
@@ -324,12 +326,55 @@ static void TestAcdItemDecode() {
     CHECK(!DecodeAcdItem(rec.data(), 0x192, &r));  // free slot
 }
 
+// The map shown is that of the world the player is in, also while the one it left is still in memory.
+static void TestScenesOfWorld() {
+    constexpr uint32_t kTown = 0x77330005, kZone = 0x77340006;
+    const std::vector<SceneRecord> all = {{1, kTown, 100, 0.f, 0.f, 240.f, 240.f}, {2, kTown, 101, 240.f, 0.f, 480.f, 240.f},
+                                          {3, kZone, 200, 0.f, 0.f, 240.f, 240.f}};
+    std::vector<SceneSnapshot> out;
+    CHECK(ScenesOfWorld(all, kZone, {50.f, 50.f}, &out) && out.size() == 1 && out[0].sno == 200);
+    CHECK(ScenesOfWorld(all, kTown, {50.f, 50.f}, &out) && out.size() == 2);
+    CHECK(!ScenesOfWorld(all, 0x77360008, {50.f, 50.f}, &out) && out.empty());        // its scenes are not loaded yet
+    CHECK(!ScenesOfWorld(all, kZone, {300.f, 50.f}, &out) && out.size() == 1);        // the tile below the player is missing
+    CHECK(ScenesOfWorld(all, 0, {300.f, 50.f}, &out) && out.size() == 2);             // world not known: by position
+    CHECK(!ScenesOfWorld(all, 0, {900.f, 900.f}, &out) && out.empty());
+}
+
+// Which of several players is ours: the one that holds the backpack, wherever the others stand.
+static void TestLocalPlayer() {
+    constexpr uint32_t kMe = 0x77910091, kOther = 0x77920092;
+    auto item = [](uint32_t parent, int32_t location) {
+        AcdItemRecord r;
+        r.parentAcd = parent;
+        r.location = location;
+        return r;
+    };
+    // the equipped items of others and the gems in sockets do not count; nothing carried: not known
+    CHECK(InventoryOwner({item(kOther, 1), item(kOther, 2), item(0x77A000A0, 20), item(0, 0), item(kNoAcd, 0), item(kMe, 0)}) == kMe);
+    CHECK(InventoryOwner({item(kMe, 15)}) == kMe);
+    CHECK(InventoryOwner({item(kOther, 1)}) == kNoAcd && InventoryOwner({}) == kNoAcd);
+
+    RawActor me, other;
+    me.acd = kMe;
+    me.x = 110.f;
+    me.z = 100.f;
+    other.acd = kOther;  // stands where we were a moment ago
+    other.x = other.z = 100.f;
+    const Vec2 hint{100.f, 100.f};
+    CHECK(PickLocalPlayer({&other, &me}, kMe, kOther, hint) == &me);        // also corrects an earlier wrong choice
+    CHECK(PickLocalPlayer({&other, &me}, kNoAcd, kMe, hint) == &me);        // owner not read yet: stay with the same one
+    CHECK(PickLocalPlayer({&me, &other}, 0x12340001, kMe, hint) == &me);    // owner of an earlier game
+    CHECK(PickLocalPlayer({&me, &other}, kNoAcd, kNoAcd, hint) == &other);  // nothing known: the nearest
+    CHECK(PickLocalPlayer({}, kMe, kMe, hint) == nullptr);
+}
+
 static void TestSnapshotInterp() {
     static WorldSnapshot a, b, out;  // large: keep off the stack
     memset(&a, 0, sizeof(a));
     memset(&b, 0, sizeof(b));
     a.playerPos = {0.f, 0.f};
     b.playerPos = {10.f, -20.f};
+    b.playerHeight = 4.f;
     a.actorCount = 1;
     a.actors[0].id = 42;
     a.actors[0].world = {100.f, 100.f};
@@ -338,9 +383,11 @@ static void TestSnapshotInterp() {
     b.actors[0].world = {5.f, 5.f};
     b.actors[1].id = 42;  // moved actor, different index than in a
     b.actors[1].world = {110.f, 90.f};
+    b.actors[1].height = -6.f;
 
     InterpolateSnapshot(a, b, 0.5f, &out);
     CHECK(out.playerPos.x == 5.f && out.playerPos.y == -10.f);
+    CHECK(out.playerHeight == 2.f && out.actors[1].height == -3.f && HeightAbovePlayer(out.actors[1], out) == -5.f);
     CHECK(out.actorCount == 2);
     CHECK(out.actors[0].world.x == 5.f && out.actors[0].world.y == 5.f);       // taken as-is
     CHECK(out.actors[1].world.x == 105.f && out.actors[1].world.y == 95.f);    // matched by id
@@ -735,9 +782,9 @@ d3h_bool GetActor(uint32_t i, d3h_actor* out) {
     *out = g.actors[i];
     return 1;
 }
-d3h_bool WorldToScreen(d3h_vec2 w, float, d3h_vec2* out) {
+d3h_bool WorldToScreen(d3h_vec2 w, float dz, d3h_vec2* out) {
     if (w.x < 0) return 0;  // "off screen"
-    *out = w;
+    *out = {w.x, w.y - dz};  // higher up in the world is higher up on the screen
     return 1;
 }
 void DrawRect(int32_t, d3h_rect r, d3h_color, d3h_bool, float) { g.rects.push_back(r); }
@@ -1451,7 +1498,7 @@ static void TestLuaSandbox() {
 
     CHECK(load("ok", "assert(os == nil and io == nil and require == nil and dofile == nil and loadfile == nil and load == nil "
                      "and debug == nil and package == nil and collectgarbage == nil and print == nil)\n"
-                     "assert(string.dump == nil and d3hud.api == 13)\n"
+                     "assert(string.dump == nil and d3hud.api == 14)\n"
                      "assert(string.format('%d', 3) == '3' and math.floor(2.5) == 2 and #table.concat({'a','b'}) == 2)") != nullptr);
     CHECK(err.empty());
 
@@ -2525,6 +2572,12 @@ static void TestCorpsesPlugin() {
     CHECK(show() == 32);
     CHECK(!fake::g.segments.empty() && fake::g.segments[0].color == 0xDC40FFB0u);
     CHECK(!fake::g.segments.empty() && std::abs(fake::g.segments[0].a.x - 132.5f) < 0.01f);
+
+    // a corpse down a stair: the ring is at its height, not at the player's
+    const float level = fake::g.segments.empty() ? 0.f : fake::g.segments[0].a.y;
+    fake::g.actors[0].height_above_player = -8.f;
+    CHECK(show() == 32);
+    CHECK(!fake::g.segments.empty() && std::abs(fake::g.segments[0].a.y - (level + 8.f)) < 0.01f);
 
     // a used corpse is gone from the list, and so is its ring
     fake::g.actors = {ground(kCorpse, 160.f)};
@@ -4070,6 +4123,8 @@ int main() {
     TestConventionPlugin();
     TestConventionClassTable();
     TestRaii();
+    TestScenesOfWorld();
+    TestLocalPlayer();
     TestSnapshotInterp();
     TestAcdItemDecode();
     TestMapOrientation();

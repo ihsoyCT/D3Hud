@@ -20,7 +20,7 @@ for i = 0, SEGMENTS do
     COS[i], SIN[i] = math.cos(i * 2 * math.pi / SEGMENTS), math.sin(i * 2 * math.pi / SEGMENTS)
 end
 
-local corpses = {}  -- this snapshot's: { x, y }
+local corpses = {}  -- this snapshot's: { x, y, height }
 
 d3hud.on("snapshot", function()
     corpses = {}
@@ -29,7 +29,7 @@ d3hud.on("snapshot", function()
     if player and player.class_id ~= NECROMANCER and player.class_id ~= 0 then return end
     for _, a in ipairs(d3hud.actors()) do
         if a.kind == d3hud.kind.ground_effect and string.lower(a.name) == CORPSE then
-            corpses[#corpses + 1] = { x = a.x, y = a.y }
+            corpses[#corpses + 1] = { x = a.x, y = a.y, height = a.height }
         end
     end
 end)
@@ -42,7 +42,7 @@ d3hud.on("frame", function()
     for _, c in ipairs(corpses) do
         local px, py
         for i = 0, SEGMENTS do
-            local sx, sy = d3hud.world_to_screen(c.x + COS[i] * radius, c.y + SIN[i] * radius)
+            local sx, sy = d3hud.world_to_screen(c.x + COS[i] * radius, c.y + SIN[i] * radius, c.height)
             if sx and px then d3hud.draw_line(px, py, sx, sy, argb, thick) end
             px, py = sx, sy  -- nil off the screen: the next segment is not joined to it
         end

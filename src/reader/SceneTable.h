@@ -33,6 +33,11 @@ struct SceneRecord {
 bool DecodeSceneShape(const uint8_t* rec, uint32_t slot, SceneRecord* out);
 bool DecodeScene(const uint8_t* rec, uint32_t slot, const SceneCells& known, SceneRecord* out);
 
+// Pure (unit-tested): the scenes of the world the player is in. `world` is the id the player's own record names; the scenes
+// of a world that was left stay in memory for a while and can cover the same coordinates, so the position alone (world 0:
+// not known) may name the wrong one. Returns whether the player stands in one of them (false: some are not known yet).
+bool ScenesOfWorld(const std::vector<SceneRecord>& all, uint32_t world, Vec2 player, std::vector<SceneSnapshot>* out);
+
 // Sweepable scene-block discovery (see SharedScan.h).
 class SceneTable;
 

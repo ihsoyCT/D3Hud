@@ -15,7 +15,7 @@
 
 namespace d3hud {
 
-constexpr uint32_t kSnapshotVersion = 21;  // 21: UiLayout cube dialog controls (cubeOpen .. cubePagePrev); 20: WorldSnapshot::cube (the active Kanai's Cube powers); 19: ItemSnapshot::armory/gemRank/tag (136 bytes), kItemFlagArmory; 18: ActorSnapshot::rarePrefix/rareSuffix; 17: permanent powers (passives); 16: ItemSnapshot::stack; 15: player stats, equipped skills, reader health; 14: wallet (gold, blood shards, materials); 13: effects (buffs and cooldowns of the player) + gameTick; 2: kMaxItems 256, item height, UiLayout; 3: big map; 4: scenes; 5: salvage UI; 6: rift progress; 7: stash tab/page rects; 8: which stash buttons exist; 9: salvage-all buttons; 10: greater rift timer; 11: the game's minimap rect; 12: ActorSnapshot::affixMask
+constexpr uint32_t kSnapshotVersion = 22;  // 22: ActorSnapshot::height (former tail padding), WorldSnapshot::playerHeight; 21: UiLayout cube dialog controls (cubeOpen .. cubePagePrev); 20: WorldSnapshot::cube (the active Kanai's Cube powers); 19: ItemSnapshot::armory/gemRank/tag (136 bytes), kItemFlagArmory; 18: ActorSnapshot::rarePrefix/rareSuffix; 17: permanent powers (passives); 16: ItemSnapshot::stack; 15: player stats, equipped skills, reader health; 14: wallet (gold, blood shards, materials); 13: effects (buffs and cooldowns of the player) + gameTick; 2: kMaxItems 256, item height, UiLayout; 3: big map; 4: scenes; 5: salvage UI; 6: rift progress; 7: stash tab/page rects; 8: which stash buttons exist; 9: salvage-all buttons; 10: greater rift timer; 11: the game's minimap rect; 12: ActorSnapshot::affixMask
 constexpr int kMaxScenes = 512;  // scenes of the current world (a rift has ~100-250)
 constexpr int kMaxActors = 256;
 constexpr int kMaxItems = 256;  // inventory + equipped + the visible stash tab (70)
@@ -103,6 +103,7 @@ struct ActorSnapshot {
     // Rares: the two parts of the generated name ("Kauza" + ", Torturer of Souls") as GBIDs of the game's name strings
     // (hash of "RareGenericPrefix068"); 0 = none. The host turns them into text (RareNames.h). Version 18.
     uint32_t rarePrefix = 0, rareSuffix = 0;
+    float height = 0.f;  // the world's vertical axis, absolute like `world` (up is positive); see HeightAbovePlayer. Version 22.
 };
 
 constexpr uint8_t kItemFlagAncient = 1, kItemFlagPrimal = 2, kItemFlagBonus = 4, kItemFlagUnidentified = 8;
@@ -331,7 +332,12 @@ struct WorldSnapshot {
     PassiveSnapshot passives[kMaxPassives];
     // Appended in version 20: the four powers that are active in Kanai's Cube
     CubeSnapshot cube;
+    // Appended in version 22: the player's own height, on the same axis as ActorSnapshot::height
+    float playerHeight = 0.f;
 };
+
+// The `dz` of WorldToScreen for something at this actor's feet: 0 on level ground, more up a stair.
+inline float HeightAbovePlayer(const ActorSnapshot& a, const WorldSnapshot& s) { return a.height - s.playerHeight; }
 
 static_assert(std::is_trivially_copyable_v<WorldSnapshot>, "snapshots must be memcpy-able");
 // Frozen ABI for the replay format / shared-memory ring (MSVC x64), version 2:

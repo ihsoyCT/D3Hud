@@ -30,6 +30,22 @@ bool DecodeScene(const uint8_t* rec, uint32_t slot, const SceneCells& known, Sce
     return DecodeSceneShape(rec, slot, out) && known.Find(out->sno) != nullptr;
 }
 
+bool ScenesOfWorld(const std::vector<SceneRecord>& all, uint32_t world, Vec2 player, std::vector<SceneSnapshot>* out) {
+    out->clear();
+    bool inside = false;
+    for (const SceneRecord& s : all) {
+        if (world != 0 && s.world != world) continue;
+        if (player.x < s.x0 || player.x >= s.x1 || player.y < s.y0 || player.y >= s.y1) continue;
+        world = s.world;
+        inside = true;
+        break;
+    }
+    if (world == 0) return false;
+    for (const SceneRecord& s : all)
+        if (s.world == world && out->size() < static_cast<size_t>(kMaxScenes)) out->push_back({s.sno, s.x0, s.y0, s.x1, s.y1});
+    return inside;
+}
+
 void SceneBlockScan::Match(const uint8_t* data, size_t n, uint64_t addr, size_t chunkSize) {
     const size_t limit = MatchLimit(n, chunkSize, tail());
     for (size_t i = 0; i + tail() <= limit && i < chunkSize; i += 8) {

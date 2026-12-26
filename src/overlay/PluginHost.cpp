@@ -93,6 +93,7 @@ struct PluginHost::HostFns {
         r.id = a.id;
         r.pos = {a.world.x, a.world.y};
         r.heading = a.heading;
+        r.height_above_player = HeightAbovePlayer(a, *s);
         r.hp_fraction = a.maxHp > 0.f ? std::clamp(a.currentHp / a.maxHp, 0.f, 1.f) : -1.f;
         r.affix_mask = a.affixMask;
         r.hp_current = a.maxHp > 0.f ? a.currentHp : 0.f;

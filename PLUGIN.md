@@ -101,6 +101,7 @@ as an array; `actor(i)` returns one or `nil`. Each has:
 |---|---|
 | `id` | the actor's id (stable while it lives) |
 | `x`, `y`, `dist`, `heading` | position in world units, distance from the player, heading in radians |
+| `height` | how far its feet are above the player's in world units, negative below (API 14). Pass it to `world_to_screen`, or what you draw is off on stairs and slopes |
 | `kind`, `kind_name` | the kind as a number and as text; the numbers are in `d3hud.kind` |
 | `name` | the game's internal name, e.g. `x1_Fallen_Champion` (for ground items: the item's display name). **Match on this.** |
 | `display_name` | what the game calls it, in English (`"Risen"`; a rare: its generated name, `"Kauza, Torturer of Souls"`), from `names_en.tsv` and `rare_names.tsv` (API 11); the internal name when the game has no English name for it. Show this to people |
@@ -222,7 +223,7 @@ cooldown; the same power also renews a short one). The game clock is estimated f
 
 | | |
 |---|---|
-| `d3hud.world_to_screen(x, y [, height])` | screen pixels `sx, sy` of a world position (`height` above the ground), or `nil` when it is off the screen |
+| `d3hud.world_to_screen(x, y [, height])` | screen pixels `sx, sy` of a world position (`height` above the **player's** feet, default 0: use `actor.height`, plus what you want to lift it by), or `nil` when it is off the screen |
 | `d3hud.kind` | the actor kind numbers by name: `player`, `trash`, `champion`, `rare`, `minion`, `boss`, `pylon`, `shrine`, `chest`, `globe`, `ground_item`, `portal`, `pylon_spawn`, `rift_orb`, `rift_orb_tiered`, `ground_effect` (API 5) |
 | `d3hud.affixes` | the game's 30 monster affixes: `{ {key = "molten", name = "Molten"}, ... }` |
 | `d3hud.api` | the host's API version |
@@ -444,6 +445,7 @@ friendlier names.
 | 11 | `actor.display_name` |
 | 12 | `actor.illusion` (flag 32): copies of monsters |
 | 13 | `d3hud.cube()`: the powers active in Kanai's Cube |
+| 14 | `actor.height`: above the player, for `world_to_screen` |
 
 Changing the interface means: the new entry in `HostApi.h` (at the end, a new version number), its implementation in
 `src/overlay/PluginHost.cpp`, the Lua binding in `src/plugins/LuaPlugin.cpp` (registered only when the host has the function), a

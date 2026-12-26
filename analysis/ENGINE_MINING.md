@@ -438,6 +438,10 @@ used. Attributes: 1461 holds 488566..488632, one value per kind of monster, prob
 no owner attribute was there in a solo game, so whether another player's corpses can be told apart is not known. The
 actor's state is 5 near the player; far away (from about 60 units) it was 4, 1 or 0, with the attributes unchanged.
 
+**Height (seen live 2026-12-25 with `--actors`)**: the vertical axis of an actor's position is on the ground for the player as for
+what lies there: the player at 207.48, monsters 207.48, corpses 207.38, all on level ground (worn items and effects sit higher).
+So actor minus player is the `dz` the screen projection wants. Published as `ActorSnapshot::height` / `WorldSnapshot::playerHeight`.
+
 ## Gold, blood shards and crafting materials (the wallet; found live 2026-10-31)
 
 Not attributes of the player and not item records (`--stacks` lists every placed item: gems in the backpack carry their stack in
@@ -584,6 +588,13 @@ flagged actors and logs any single-snapshot loss of more than a quarter of an el
 - **Gems in sockets**: an item ACD record with location code **20** (`InSocket`) is a gem sitting in a piece of gear. The field that
   names the **parent item is at record +0x120** (its ACD id; all 27 gems of the test character resolved to a real item).
   TurboHUD reads +0x150 for this in its client; that is not the field in this one. `AcdItemRecord::parentAcd`.
+- **The same field names the character** for everything it carries (seen live 2026-12-25): all 42 backpack, equipped and stash
+  items had the player's ACD id there. The client should have no backpack or stash of other players, so the holder of those items
+  is the local player (`InventoryOwner`). The record also names the
+  world it is in at **+0x118** and the scene at **+0x11C** (seen live over two zone changes): the world id equals that of the
+  scene records (+12) and is right at once, while for a moment the scenes of the old and the new world are both in memory.
+  Before, the reader took the player actor nearest to the last position, which could change
+  to another player close by. Not yet seen with a second player in the game.
 - **Legendary gem rank**: attribute **1403** (the tsv's `Jewel_Rank` 1398 + 5) on the gem's own attribute group: 142 and 141 on two
   rings, 53 on an amulet. Ordinary gems have no such attribute. So "rank of the legendary gem in this item" = for each gem with
   parent == item, `Get(gem.attribGroup, 1403)`.
